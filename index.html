@@ -324,7 +324,20 @@ function L(){if(!S.learn)S.learn={on:true,since:0,hist:[]};return S.learn}
 const botTrades=()=>S.log.filter(x=>x.side==='SELL'&&x.bot&&x.f&&x.cost);
 const ret=x=>x.pnl/x.cost*100;
 const avg=a=>a.length?a.reduce((s,x)=>s+ret(x),0)/a.length:0;
-function learn(){const l=L();if(!l.on)return;const all=botTrades();
+const winp=a=>a.length?Math.round(a.filter(x=>x.pnl>0).length/a.length*100):0;
+const fmt=(a)=>`${a.length} trades, avg ${avg(a)>=0?'+':''}${avg(a).toFixed(1)}%, ${winp(a)}% wins`;
+// Grade the latest rule change once 20 bot trades have closed after it.
+function grade(){const l=L(),h=l.hist.find(x=>x.k&&!x.undone&&!x.verdict);if(!h)return;
+  const all=botTrades(),after=all.filter(x=>x.t>h.t).slice(-REVIEW),before=all.filter(x=>x.t<=h.t).slice(0,REVIEW);
+  if(after.length<REVIEW)return;
+  const a=avg(after),b=avg(before),name=LBL[h.k];let v,extra='';
+  if(a>b+1){v='improved';extra='✅ Keeping it.'}
+  else if(a<b-2){v='worse';extra=`❌ Undoing it: ${name} is back to ${h.from}.`;if(S.rules[h.k]===h.to){S.rules[h.k]=h.from;syncRules()}h.undone=true}
+  else{v='no clear change';extra='➖ Keeping it for now; the difference is too small to call.'}
+  h.verdict=v;
+  const msg=`📊 Rule check: ${name} ${h.from} → ${h.to}\nBefore: ${fmt(before)}\nAfter: ${fmt(after)}\nVerdict: ${v}. ${extra}`;
+  S.log.unshift({t:Date.now(),side:'LEARN',sym:'–',usd:null,price:null,why:msg.replace(/\n/g,' · ')});save();alert2('learn',msg)}
+function learn(){const l=L();if(!l.on)return;grade();const all=botTrades();
   if(all.length-l.since<REVIEW)return;l.since=all.length;
   const recent=all.slice(0,40);let best=null;
   for(const [k,name,step,fk] of TUNE){const cur=S.rules[k],nxt=step(cur);if(nxt===cur)continue;
@@ -334,7 +347,9 @@ function learn(){const l=L();if(!l.on)return;const all=botTrades();
     const gain=-a*skip.length;
     if(!best||gain>best.gain)best={k,name,cur,nxt,gain,
       why:`${skip.length} of the last ${recent.length} bot trades had ${name} under ${nxt} and averaged ${a.toFixed(1)}%; the other ${keep.length} averaged ${b.toFixed(1)}%.`}}
-  const msg=best?`Raised ${LBL[best.k]} from ${best.cur} to ${best.nxt}. ${best.why}`:`Reviewed ${recent.length} trades: no rule change clearly helps yet, so nothing changed.`;
+  const eq=S.cash+Object.keys(S.pos).reduce((s,a)=>s+value(a),0);
+  const head=`Review after ${all.length} bot trades · last ${Math.min(REVIEW,all.length)}: ${fmt(all.slice(0,REVIEW))} · equity ${usd(eq)}.`;
+  const msg=best?`${head} Raised ${LBL[best.k]} from ${best.cur} to ${best.nxt}. ${best.why} I'll grade this after 20 more trades.`:`${head} No rule change clearly helps yet, so nothing changed.`;
   if(best){S.rules[best.k]=best.nxt;syncRules()}
   l.hist.unshift({t:Date.now(),k:best&&best.k,from:best&&best.cur,to:best&&best.nxt,msg,at:all.length});
   S.log.unshift({t:Date.now(),side:'LEARN',sym:'–',usd:null,price:null,why:msg});save();alert2('learn','🧠 VOID learned: '+msg)}
@@ -347,7 +362,7 @@ function renderLearn(){const l=L(),n=botTrades().length,left=REVIEW-(n-l.since);
    <span class="muted" style="font-size:13px">${l.on?`Next review in ${left} closed bot trade${left===1?'':'s'}`:'Rules stay exactly as you set them'}</span></div>
    ${l.hist.length?`<div style="margin-top:12px;font-size:13px">${l.hist.slice(0,6).map((h,i)=>`<div style="border-top:1px solid var(--line);padding:8px 0">
      <span class="mono muted">${new Date(h.t).toLocaleDateString()} ${new Date(h.t).toLocaleTimeString()}</span><br>${esc(h.msg)}
-     ${h.k?`<br><span class="muted">${after(h)}</span>${i===l.hist.indexOf(changes[0])&&!h.undone?` <button data-undo="${i}" style="min-height:30px;padding:3px 10px;margin-left:6px">Undo</button>`:''}${h.undone?' <span class="muted">(undone)</span>':''}`:''}</div>`).join('')}</div>`:''}`;
+     ${h.k?`<br><span class="muted">${after(h)}</span>${h.verdict?` <b style="color:${h.verdict==='improved'?'var(--green)':h.verdict==='worse'?'var(--red)':'var(--amber)'}">${h.verdict}</b>`:''}${i===l.hist.indexOf(changes[0])&&!h.undone?` <button data-undo="${i}" style="min-height:30px;padding:3px 10px;margin-left:6px">Undo</button>`:''}${h.undone?' <span class="muted">(undone)</span>':''}`:''}</div>`).join('')}</div>`:''}`;
 }
 document.addEventListener('click',e=>{
   if(e.target.id==='learnTog'){L().on=!L().on;save();render()}
