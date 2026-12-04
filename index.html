@@ -61,7 +61,7 @@ header{border-bottom:1px solid var(--line);padding:18px 0}
       <div class="stat"><small>Equity</small><b id="sEq">$0</b></div>
       <div class="stat"><small>Total P&amp;L</small><b id="sPnl">$0</b></div>
       <div class="stat"><small>Win rate</small><b id="sWin">–</b></div>
-      <div class="stat"><small>Bot</small><b><button id="botBtn" class="btn-red">Start bot</button></b></div>
+      <div class="stat"><small>24/7 bot</small><b id="botBtn" style="font-size:14px">Loading…</b></div>
     </div>
   </div>
   <div class="gate" id="gate" hidden><span id="gateTxt"></span><button class="btn-red" id="gateBtn"></button></div>
@@ -112,7 +112,7 @@ svg.sp{width:90px;height:26px;display:block}
   .trade input{width:110px}
   .msg{font-size:13px;margin-top:8px;min-height:20px}
   </style>
-  <aside class="panel" id="detail"><h2>Pick a coin</h2><p class="muted">Click any row to see its safety checks and paper-trade it.</p></aside>
+  <aside class="panel" id="detail"><h2>Pick a coin</h2><p class="muted">Click any row to see its safety checks.</p></aside>
 </div>
 
 <style>
@@ -129,8 +129,8 @@ svg.sp{width:90px;height:26px;display:block}
     <div class="rules" id="rules"></div>
     <div id="learnBox" style="margin-top:20px"></div>
     <div id="discBox" style="margin-top:20px"></div>
-    <p class="help">The bot buys a coin when every entry rule passes, and sells when take-profit, stop-loss or max hold time hits, or when the coin drops to "Do not buy". It only runs while this tab is open.</p>
-    <div class="trade"><button id="resetBtn">Reset paper account</button><button id="copyBtn">Copy report for Claude</button><span id="resetMsg" class="msg"></span></div>
+    <p class="help">This app is now a viewer. The bot runs 24/7 on GitHub (Trading-bot repo, void/ folder) with these rules: it buys when every entry rule passes and sells at take-profit, stop-loss, max hold, or when a coin turns "Do not buy". Rules change only through its learning. Balance, positions and trades below come from the 24/7 bot and refresh every minute; prices are live.</p>
+    <div class="trade"><button id="resetBtn" hidden>Reset paper account</button><button id="copyBtn">Copy report for Claude</button><span id="resetMsg" class="msg"></span></div>
     <textarea id="copyBox" readonly hidden style="width:100%;height:120px;margin-top:8px;background:#0e0e11;color:var(--ink);border:1px solid var(--line);font:12px/1.4 monospace"></textarea>
   </section>
   <section class="panel">
@@ -163,12 +163,22 @@ const SAVE_PATH='~/VOID-Trader-save.json';
 let D=null;          // desktop API when running as an installed app
 let S;
 const fresh=()=>({cash:START_CASH,pos:{},log:[],rules:Object.fromEntries(RULES.map(r=>[r[0],r[2]])),extra:[],last:{},bot:false});
-function load(txt){try{S=JSON.parse(txt??localStorage.getItem('voidTrader'))}catch(e){S=null}
+function load(txt){try{S=txt?JSON.parse(txt):null}catch(e){S=null}
   if(!S||!S.rules)S=fresh();for(const r of RULES)if(S.rules[r[0]]==null)S.rules[r[0]]=r[2];S.extra=(S.extra||[]).filter(a=>ADDR.test(a));}
 let saveT=null;
 function save(){try{localStorage.setItem('voidTrader',JSON.stringify(S))}catch(e){}
   if(D&&D.fs&&!saveT)saveT=setTimeout(()=>{saveT=null;D.fs.writeFile(SAVE_PATH,JSON.stringify(S),'utf8').catch(()=>{})},1000)}
 load();
+// ---------- the 24/7 bot (viewer) ----------
+const CLOUD='https://raw.githubusercontent.com/styluswatches1-bit/Trading-bot/main/void/state/state.json';
+let cloud={at:0,ok:false,err:'',runs:0};
+async function cloudGet(){const url=CLOUD+'?t='+Date.now();
+  if(viaCurl){const r=await D.childProcess.exec('curl -s -f -m 20 "'+url+'"',{timeout:25000});if(r.code!==0)throw new Error('curl '+r.code);return JSON.parse(r.stdout)}
+  const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error(r.status===404?'no data yet':r.status);return r.json()}
+async function pullCloud(){try{const c=await cloudGet();const keep={extra:S.extra||[],discord:S.discord};
+    S=Object.assign(fresh(),c,keep);S.bot=true;cloud={at:c.updated||0,ok:true,err:'',runs:(c.stats||{}).runs||0};
+    $('rules').querySelectorAll('input').forEach(i=>i.value=S.rules[i.dataset.r])}
+  catch(e){cloud.ok=false;cloud.err=e.message}render()}
 function notify(t){if(D&&D.notification)D.notification.show({body:t}).catch(()=>{})}
 
 // ---------- Discord ----------
@@ -184,7 +194,7 @@ async function dDrain(){dBusy=true;while(dq.length){const t=dq.shift(),u=DC().ur
     try{await dSend(u,t)}catch(e){}await new Promise(r=>setTimeout(r,2200))}dBusy=false}
 function alert2(kind,text){notify(text);discord(kind,text)}
 const today=()=>new Date().toLocaleDateString();
-function daily(){const d=DC();if(!d.on.daily||!HOOK.test(d.url)||d.lastDay===today()||new Date().getHours()<20)return;
+function daily(){return;const d=DC();if(!d.on.daily||!HOOK.test(d.url)||d.lastDay===today()||new Date().getHours()<20)return;
   d.lastDay=today();save();
   const eq=S.cash+Object.keys(S.pos).reduce((s,a)=>s+value(a),0),start=new Date();start.setHours(0,0,0,0);
   const sells=S.log.filter(x=>x.side==='SELL'&&x.t>=start.getTime()),pl=sells.reduce((s,x)=>s+x.pnl,0),w=sells.filter(x=>x.pnl>0).length;
@@ -317,7 +327,7 @@ function sell(a,why){const p=S.pos[a],c=coins[a];if(!p)return'No position.';if(!
   return`Sold ${p.sym} for ${usd(out)} (${pnl>=0?'+':''}${usd(pnl)}).`}
 const value=a=>{const p=S.pos[a],c=coins[a];return c&&c.price?p.tokens*c.price*(1-FEE):p.cost};
 
-function bot(){learn();if(!S.bot)return;const R=S.rules;
+function bot(){return;const R=S.rules;
   for(const a of Object.keys(S.pos)){const c=coins[a];if(!c||!c.price)continue;
     if(!isFresh(c)){DQ.skips++;staleAlert(a);continue} // never sell on an old price; wait for a fresh one
     delete staleWarned[a];
@@ -361,7 +371,7 @@ function grade(){const l=L(),h=l.hist.find(x=>x.k&&!x.undone&&!x.verdict);if(!h)
   h.verdict=v;
   const msg=`📊 Rule check: ${name} ${h.from} → ${h.to}\nBefore: ${fmt(before)}\nAfter: ${fmt(after)}\nVerdict: ${v}. ${extra}`;
   S.log.unshift({t:Date.now(),side:'LEARN',sym:'–',usd:null,price:null,why:msg.replace(/\n/g,' · ')});save();alert2('learn',msg)}
-function learn(){const l=L();if(!l.on)return;grade();const all=botTrades();
+function learn(){return;const l=L();if(!l.on)return;grade();const all=botTrades();
   if(all.length-l.since<REVIEW)return;l.since=all.length;
   const recent=all.slice(0,40);let best=null;
   for(const [k,name,step,fk] of TUNE){const cur=S.rules[k],nxt=step(cur);if(nxt===cur)continue;
@@ -382,11 +392,11 @@ function renderLearn(){const l=L(),n=botTrades().length,left=REVIEW-(n-l.since);
   const changes=l.hist.filter(h=>h.k);
   const after=h=>{const tr=botTrades().filter(x=>x.t>h.t);return tr.length?`${tr.length} trades since · avg ${avg(tr).toFixed(1)}% · ${Math.round(tr.filter(x=>x.pnl>0).length/tr.length*100)}% wins`:'no trades since yet'};
   $('learnBox').innerHTML=`<h2>Learning</h2>
-   <div class="trade" style="margin-top:0"><button id="learnTog" class="${l.on?'btn-green':''}">${l.on?'Learning on':'Learning off'}</button>
+   <div class="trade" style="margin-top:0"><b class="${l.on?'up':'muted'}">${l.on?'Learning on':'Learning off'}</b>
    <span class="muted" style="font-size:13px">${l.on?`Next review in ${left} closed bot trade${left===1?'':'s'}`:'Rules stay exactly as you set them'}</span></div>
    ${l.hist.length?`<div style="margin-top:12px;font-size:13px">${l.hist.slice(0,6).map((h,i)=>`<div style="border-top:1px solid var(--line);padding:8px 0">
      <span class="mono muted">${new Date(h.t).toLocaleDateString()} ${new Date(h.t).toLocaleTimeString()}</span><br>${esc(h.msg)}
-     ${h.k?`<br><span class="muted">${after(h)}</span>${h.verdict?` <b style="color:${h.verdict==='improved'?'var(--green)':h.verdict==='worse'?'var(--red)':'var(--amber)'}">${h.verdict}</b>`:''}${i===l.hist.indexOf(changes[0])&&!h.undone?` <button data-undo="${i}" style="min-height:30px;padding:3px 10px;margin-left:6px">Undo</button>`:''}${h.undone?' <span class="muted">(undone)</span>':''}`:''}</div>`).join('')}</div>`:''}`;
+     ${h.k?`<br><span class="muted">${after(h)}</span>${h.verdict?` <b style="color:${h.verdict==='improved'?'var(--green)':h.verdict==='worse'?'var(--red)':'var(--amber)'}">${h.verdict}</b>`:''}${h.undone?' <span class="muted">(undone)</span>':''}`:''}</div>`).join('')}</div>`:''}`;
 }
 document.addEventListener('click',e=>{
   if(e.target.id==='learnTog'){L().on=!L().on;save();render()}
@@ -395,7 +405,8 @@ document.addEventListener('click',e=>{
     S.log.unshift({t:Date.now(),side:'LEARN',sym:'–',usd:null,price:null,why:`Undid: ${LBL[h.k]} back to ${h.from}.`});save();render()}}});
 
 let discMsg='';
-function renderDisc(){const d=DC(),ok=HOOK.test(d.url),f=document.activeElement&&document.activeElement.id==='hookIn';
+function renderDisc(){$('discBox').innerHTML=`<h2>Discord alerts</h2><p class="muted" style="font-size:13px;margin:0">Alerts now come from the 24/7 bot. To get them, add your VOID webhook link on GitHub: Trading-bot repo → Settings → Secrets and variables → Actions → New repository secret, named <span class="mono">VOID_DISCORD_WEBHOOK_URL</span>.</p>`;return;
+  const d=DC(),ok=HOOK.test(d.url),f=document.activeElement&&document.activeElement.id==='hookIn';
   if(f)return;
   $('discBox').innerHTML=`<h2>Discord alerts</h2>
    <p class="muted" style="font-size:13px;margin:0 0 8px">In Discord: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL. Paste it here. Keep it private: anyone with it can post in that channel.</p>
@@ -428,12 +439,12 @@ function render(){
   $('sWin').textContent=closed.length?Math.round(wins/closed.length*100)+'% ('+closed.length+')':'–';
   if(D&&D.tray&&trayOn){const t=(pnl>=0?'+':'')+usd(pnl);if(t!==lastTray){lastTray=t;
     D.tray.set({title:'VOID '+t,toolTip:'Paper equity '+usd(eq)+(S.bot?' · bot running':''),click:()=>D.window.show()}).catch(()=>{trayOn=false})}}
-  $('botBtn').textContent=S.bot?'Stop bot':'Start bot';$('botBtn').className=S.bot?'btn-green':'btn-red';
+  $('botBtn').innerHTML=cloud.ok?`<span class="up">running</span> <span class="muted" style="font-size:12px">saved ${cloud.at?mins(Date.now()-cloud.at)+' ago':'–'}</span>`:`<span class="down">${cloud.err?esc(cloud.err):'loading…'}</span>`;
   const pk=Object.keys(S.pos);
   $('pos').innerHTML=pk.length?pk.map(a=>{const p=S.pos[a],c=coins[a],v=value(a),pl=v-p.cost;
     return`<tr><td class="sym">${esc(p.sym)}</td><td class="num">${usd(p.cost)}</td><td class="num">${price(p.cost/p.tokens/(1-FEE))}</td>
     <td class="num">${c?price(c.price)+(isFresh(c)?'':' <span class="muted">(old)</span>'):'–'}</td><td class="num ${pl>=0?'up':'down'}">${pl>=0?'+':''}${usd(pl)} (${((v/p.cost-1)*100).toFixed(1)}%)</td>
-    <td class="num">${mins(Date.now()-p.opened)}</td><td><button data-sell="${esc(a)}">Sell</button></td></tr>`}).join('')
+    <td class="num">${mins(Date.now()-p.opened)}</td><td></td></tr>`}).join('')
     :'<tr><td colspan="7" class="muted">No open positions.</td></tr>';
   $('log').innerHTML=S.log.length?S.log.slice(0,200).map(x=>`<tr><td class="mono">${new Date(x.t).toLocaleTimeString()}</td>
     <td class="${x.side==='BUY'?'up':x.side==='LEARN'?'':'down'}" style="${x.side==='LEARN'?'color:var(--amber)':''}">${x.side}</td><td>${esc(x.sym)}</td><td class="num">${x.usd==null?'':usd(x.usd)}</td>
@@ -446,7 +457,6 @@ let detailMsg='';
 function renderDetail(){const c=coins[selected];if(!c)return;const k=c.k||{},p=S.pos[c.a];
   const col=c.tag==='low'?'var(--green)':c.tag==='watch'?'var(--amber)':'var(--red)';
   const bad=v=>/ENABLED|Unlocked|Concentrated/.test(v)?'down':v==='Unknown'?'muted':'up';
-  const active=document.activeElement&&document.activeElement.id==='amt',amt=active?$('amt').value:($('amt')?.value||S.rules.size);
   $('detail').innerHTML=`<h2>$${esc(c.sym)} ${tagHtml(c.tag)}</h2>
    <div class="mono muted" style="font-size:11px;word-break:break-all">${esc(c.a)}</div>
    <div style="margin-top:14px" class="muted">Safety score</div>
@@ -468,29 +478,23 @@ function renderDetail(){const c=coins[selected];if(!c)return;const k=c.k||{},p=S
     <a href="https://solscan.io/token/${esc(c.a)}" target="_blank" rel="noopener">Solscan ↗</a>
     <a href="https://pump.fun/coin/${esc(c.a)}" target="_blank" rel="noopener">Pump.fun ↗</a>
    </div>
-   <div class="trade"><input id="amt" type="number" min="1" value="${esc(amt)}"><button class="btn-green" id="buyBtn">Paper buy</button>
-   ${p?`<button class="btn-red" id="sellBtn">Sell all (${usd(value(c.a))})</button>`:''}</div>
+   <div class="msg muted">${p?`The 24/7 bot holds this coin (worth ${usd(value(c.a))} now).`:'Trading is done by the 24/7 bot.'}</div>
    <div class="msg" id="msg">${esc(detailMsg)}</div>`;
-  if(active){$('amt').focus()}
 }
 
 // ---------- rules UI ----------
-$('rules').innerHTML=RULES.map(([k,l])=>`<label>${l}<input type="number" data-r="${k}" value="${esc(S.rules[k])}"></label>`).join('');
-$('rules').addEventListener('input',e=>{const k=e.target.dataset.r;if(k&&e.target.value!==''){S.rules[k]=+e.target.value;save()}});
+$('rules').innerHTML=RULES.map(([k,l])=>`<label>${l}<input type="number" data-r="${k}" value="${esc(S.rules[k])}" readonly></label>`).join('');
 
 // ---------- events ----------
 $('rows').addEventListener('click',e=>{const tr=e.target.closest('tr[data-a]');if(!tr)return;selected=tr.dataset.a;detailMsg='';render()});
 $('filters').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;filter=b.dataset.f;
   for(const x of $('filters').children)x.classList.toggle('on',x===b);render()});
-$('detail').addEventListener('click',e=>{if(e.target.id==='buyBtn'){detailMsg=buy(selected,$('amt').value,'Manual');if(/^Bought/.test(detailMsg))discord('trades','🟢 You: '+detailMsg);render()}
-  if(e.target.id==='sellBtn'){detailMsg=sell(selected,'Manual');if(/^Sold/.test(detailMsg))discord('trades','You: '+detailMsg);render()}});
-$('pos').addEventListener('click',e=>{const a=e.target.dataset.sell;if(a){sell(a,'Manual');render()}});
-$('botBtn').addEventListener('click',()=>{S.bot=!S.bot;save();bot();render()});
+
 let resetArmed=false;
 function report(){const pv=a=>{const p=S.pos[a],c=coins[a];return c&&c.price?p.tokens*c.price*(1-FEE):p.cost};
   const eq=S.cash+Object.keys(S.pos).reduce((s,a)=>s+pv(a),0),sells=S.log.filter(x=>x.side==='SELL'),w=sells.filter(x=>x.pnl>0).length;
   const lines=['VOID Trader report '+new Date().toLocaleString(),
-   `Equity ${usd(eq)} · P&L ${eq>=START_CASH?'+':''}${usd(eq-START_CASH)} · ${sells.length} closed · win rate ${sells.length?Math.round(w/sells.length*100)+'%':'–'} · bot ${S.bot?'on':'off'}`,
+   `Equity ${usd(eq)} · P&L ${eq>=START_CASH?'+':''}${usd(eq-START_CASH)} · ${sells.length} closed · win rate ${sells.length?Math.round(w/sells.length*100)+'%':'–'} · 24/7 bot saved ${cloud.at?mins(Date.now()-cloud.at)+' ago':'never'}, ${cloud.runs} runs`,
    `Data: ${DQ.fails} failed price updates, ${DQ.skips} bot checks skipped for old prices since ${new Date(DQ.since).toLocaleTimeString()}`,
    'Rules '+RULES.map(([k])=>k+'='+S.rules[k]).join(' '),
    'Open: '+(Object.keys(S.pos).map(a=>{const p=S.pos[a];return p.sym+' '+((pv(a)/p.cost-1)*100).toFixed(1)+'% '+mins(Date.now()-p.opened)}).join('; ')||'none'),
@@ -510,7 +514,7 @@ $('addBtn').addEventListener('click',track);$('addIn').addEventListener('keydown
 // ---------- loop ----------
 let trayOn=false,lastTray='',started=false;
 async function go(){if(started)return;started=true;$('gate').hidden=true;
-  await discover();await refresh();setInterval(refresh,15000);setInterval(discover,120000)}
+  await pullCloud();await discover();await refresh();setInterval(refresh,15000);setInterval(discover,120000);setInterval(pullCloud,60000)}
 function gate(txt,btn,fn){$('gateTxt').textContent=txt;$('gateBtn').textContent=btn;$('gateBtn').onclick=fn;$('gate').hidden=false;
   setStatus('err','Not connected')}
 
