@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VOID Trader</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b0b0d">
+<link rel="icon" href="icon-192.png">
+<script type="application/json" id="claude-artifacts-manifest">{"permissions":["full-access","notifications","menu-bar"]}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b0b0d;--panel:#131317;--line:#26262d;--ink:#ecebe8;--dim:#8d8c93;--red:#ff4a2e;--green:#3ddc97;--amber:#f5b83d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(600px 400px at 85% 10%,rgba(255,74,46,.18),transparent 70%),linear-gradient(var(--line) 1px,transparent 1px) 0 0/100% 48px;opacity:.6;z-index:-1}
+.mono{font-family:"JetBrains Mono",monospace}
+.num{font-family:"JetBrains Mono",monospace;text-align:right;white-space:nowrap}
+h1,h2{font-family:"Archivo Black",sans-serif;margin:0;line-height:1.05;letter-spacing:-.01em}
+h2{font-size:22px;margin-bottom:12px}
+button,input,select{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--line);padding:8px 14px;cursor:pointer;min-height:40px;border-radius:3px}
+button:hover{border-color:var(--dim)}button:focus-visible,input:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.btn-red{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
+.btn-green{background:var(--green);border-color:var(--green);color:#06150e;font-weight:700}
+input{background:#0e0e11;border:1px solid var(--line);padding:9px 10px;border-radius:3px;font-size:15px;width:100%}
+.up{color:var(--green)}.down{color:var(--red)}.muted{color:var(--dim)}
+.tag{display:inline-block;padding:2px 8px;font-size:11px;font-weight:700;border:1px solid;border-radius:2px;white-space:nowrap}
+.t-low{color:var(--green);border-color:var(--green)}.t-watch{color:var(--amber);border-color:var(--amber)}
+.t-danger{color:var(--red);border-color:var(--red)}.t-dnb{background:var(--red);color:#fff;border-color:var(--red)}
+.wrap{max-width:1400px;margin:0 auto;padding:0 max(3vw,14px)}
+.panel{background:rgba(19,19,23,.92);border:1px solid var(--line);padding:18px;border-radius:4px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{border-bottom:1px solid var(--line);padding:18px 0}
+.hd{display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:space-between}
+.logo{font-size:clamp(34px,5vw,54px)}.logo span{color:var(--red)}
+.stats{display:flex;flex-wrap:wrap;gap:22px}
+.stat b{display:block;font-family:"JetBrains Mono",monospace;font-size:20px}
+.stat small{color:var(--dim);font-size:12px}
+.live{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--dim)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}.dot.on{background:var(--green);animation:p 1.6s infinite}.dot.err{background:var(--red)}
+@keyframes p{50%{opacity:.3}}
+.gate{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;background:#1b1b21;border:1px solid var(--red);padding:12px 14px;margin-top:14px;border-radius:3px;font-weight:600}
+.warn{background:rgba(255,74,46,.1);border:1px solid rgba(255,74,46,.4);padding:10px 14px;font-size:13px;margin-top:14px;border-radius:3px}
+</style>
+<header><div class="wrap">
+  <div class="hd">
+    <div>
+      <h1 class="logo">VOID<span>/</span>TRADER</h1>
+      <div class="live"><span class="dot" id="dot"></span><span id="status">Connecting to DexScreener…</span></div>
+    </div>
+    <div class="stats">
+      <div class="stat"><small>Paper cash</small><b id="sCash">$0</b></div>
+      <div class="stat"><small>Equity</small><b id="sEq">$0</b></div>
+      <div class="stat"><small>Total P&amp;L</small><b id="sPnl">$0</b></div>
+      <div class="stat"><small>Win rate</small><b id="sWin">–</b></div>
+      <div class="stat"><small>Bot</small><b><button id="botBtn" class="btn-red">Start bot</button></b></div>
+    </div>
+  </div>
+  <div class="gate" id="gate" hidden><span id="gateTxt"></span><button class="btn-red" id="gateBtn"></button></div>
+  <div class="warn">Paper trading only: every trade here uses fake money against live Solana prices. Fees (1%) and price impact are simulated, so results will be close to, but not the same as, real fills. Not financial advice.</div>
+</div></header>
+
+<style>
+.main{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:18px;margin-top:18px}
+@media(max-width:1000px){.main{grid-template-columns:minmax(0,1fr)}}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.bar button.on{background:var(--ink);color:var(--bg)}
+.add{display:flex;gap:8px;margin-bottom:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{color:var(--dim);font-weight:600;text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);font-size:11px;white-space:nowrap}
+th.num{text-align:right}
+td{padding:8px;border-bottom:1px solid #1c1c22;vertical-align:middle}
+tbody tr{cursor:pointer}tbody tr:hover{background:#1a1a20}tr.sel{background:rgba(255,74,46,.12)!important}
+.sym{font-weight:700}.sym small{display:block;color:var(--dim);font-weight:400;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scroll{overflow-x:auto}
+svg.sp{width:90px;height:26px;display:block}
+</style>
+<div class="wrap main">
+  <section class="panel">
+    <h2>Solana watchlist</h2>
+    <div class="add">
+      <input id="addIn" placeholder="Paste a Solana token address to track it" spellcheck="false">
+      <button id="addBtn">Track</button>
+    </div>
+    <div class="bar" id="filters">
+      <button data-f="all" class="on">All</button><button data-f="low">Low risk</button>
+      <button data-f="watch">Watch</button><button data-f="danger">Danger</button><button data-f="dnb">Do not buy</button>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th>Coin</th><th class="num">Price</th><th class="num">5m</th><th class="num">1h</th><th class="num">MCap</th><th class="num">Liq</th><th class="num">Vol 24h</th><th>Trend</th><th class="num">Score</th><th>Safety</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="10" class="muted">Loading trending Solana coins…</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <style>
+  .big{font-family:"Archivo Black",sans-serif;font-size:40px;line-height:1}
+  .meter{height:6px;background:#222;margin:8px 0 14px;border-radius:3px;overflow:hidden}.meter i{display:block;height:100%}
+  .checks{display:grid;grid-template-columns:1fr auto;gap:6px 12px;font-size:13px;margin:12px 0}
+  .checks span:nth-child(even){text-align:right;font-family:"JetBrains Mono",monospace;font-weight:600}
+  .links{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+  .links a{font-size:12px;border:1px solid var(--line);padding:6px 10px;color:var(--ink);text-decoration:none;border-radius:2px}
+  .links a:hover{border-color:var(--red)}
+  .trade{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+  .trade input{width:110px}
+  .msg{font-size:13px;margin-top:8px;min-height:20px}
+  </style>
+  <aside class="panel" id="detail"><h2>Pick a coin</h2><p class="muted">Click any row to see its safety checks and paper-trade it.</p></aside>
+</div>
+
+<style>
+.lower{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:18px;margin:18px auto 40px}
+@media(max-width:1000px){.lower{grid-template-columns:minmax(0,1fr)}}
+.rules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}
+.rules label{font-size:12px;color:var(--dim);display:block}
+.rules input{margin-top:3px}
+.help{font-size:12px;color:var(--dim);margin-top:12px}
+</style>
+<div class="wrap lower">
+  <section class="panel">
+    <h2>Bot rules</h2>
+    <div class="rules" id="rules"></div>
+    <p class="help">The bot buys a coin when every entry rule passes, and sells when take-profit, stop-loss or max hold time hits, or when the coin drops to "Do not buy". It only runs while this tab is open.</p>
+    <div class="trade"><button id="resetBtn">Reset paper account</button><span id="resetMsg" class="msg"></span></div>
+  </section>
+  <section class="panel">
+    <h2>Open positions</h2>
+    <div class="scroll"><table><thead><tr><th>Coin</th><th class="num">Size</th><th class="num">Entry</th><th class="num">Now</th><th class="num">P&amp;L</th><th class="num">Held</th><th></th></tr></thead><tbody id="pos"></tbody></table></div>
+    <h2 style="margin-top:22px">Trade log</h2>
+    <div class="scroll" style="max-height:340px;overflow-y:auto"><table><thead><tr><th>Time</th><th>Side</th><th>Coin</th><th class="num">USD</th><th class="num">Price</th><th class="num">P&amp;L</th><th>Why</th></tr></thead><tbody id="log"></tbody></table></div>
+  </section>
+</div>
+
+<script>
+{
+const API='https://api.dexscreener.com';
+const START_CASH=1000, FEE=0.01;
+const RULES=[
+ ['size','Buy size ($)',50],['maxPos','Max open positions',4],['minScore','Min safety score',70],
+ ['minLiq','Min liquidity ($)',30000],['minAge','Min pair age (min)',60],['minM5','Min 5m change (%)',2],
+ ['tp','Take profit (%)',40],['sl','Stop loss (%)',20],['maxHold','Max hold (min)',120],['cool','Re-buy cooldown (min)',60]];
+
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const usd=(v,d)=>{if(v==null||isNaN(v))return'–';const a=Math.abs(v);const s=v<0?'-':'';
+  if(a>=1e9)return s+'$'+(a/1e9).toFixed(2)+'B';if(a>=1e6)return s+'$'+(a/1e6).toFixed(2)+'M';if(a>=1e3)return s+'$'+(a/1e3).toFixed(1)+'K';return s+'$'+a.toFixed(d??2)};
+const price=p=>{if(!p)return'–';if(p>=1)return'$'+p.toFixed(3);const z=-Math.floor(Math.log10(p))-1;return'$'+p.toFixed(Math.min(z+4,12))};
+const pct=v=>v==null||isNaN(v)?'<span class="muted">–</span>':`<span class="${v>=0?'up':'down'}">${v>=0?'+':''}${(+v).toFixed(1)}%</span>`;
+const mins=ms=>{const m=Math.floor(ms/60000);return m<60?m+'m':Math.floor(m/60)+'h '+(m%60)+'m'};
+
+const ADDR=/^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const SAVE_PATH='~/VOID-Trader-save.json';
+let D=null;          // desktop API when running as an installed app
+let S;
+const fresh=()=>({cash:START_CASH,pos:{},log:[],rules:Object.fromEntries(RULES.map(r=>[r[0],r[2]])),extra:[],last:{},bot:false});
+function load(txt){try{S=JSON.parse(txt??localStorage.getItem('voidTrader'))}catch(e){S=null}
+  if(!S||!S.rules)S=fresh();S.extra=(S.extra||[]).filter(a=>ADDR.test(a));}
+let saveT=null;
+function save(){try{localStorage.setItem('voidTrader',JSON.stringify(S))}catch(e){}
+  if(D&&D.fs&&!saveT)saveT=setTimeout(()=>{saveT=null;D.fs.writeFile(SAVE_PATH,JSON.stringify(S),'utf8').catch(()=>{})},1000)}
+load();
+function notify(t){if(D&&D.notification)D.notification.show({body:t}).catch(()=>{})}
+
+const coins={};      // address -> data
+const rug={};        // address -> rugcheck summary | 'err'
+const hist={};       // address -> price history
+let discovered=[], filter='all', selected=null;
+
+// In the installed app the page itself can't fetch other sites, so it asks the computer's curl instead.
+let viaCurl=false;
+async function j(url){
+  if(!/^https:\/\/api\.(dexscreener\.com|rugcheck\.xyz)\/[A-Za-z0-9\/,._-]+$/.test(url))throw new Error('bad url');
+  if(viaCurl){const r=await D.childProcess.exec('curl -s -f -m 20 "'+url+'"',{timeout:25000});
+    if(r.code!==0)throw new Error('curl '+r.code);return JSON.parse(r.stdout)}
+  const r=await fetch(url);if(!r.ok)throw new Error(r.status);return r.json()}
+
+async function discover(){
+  try{
+    const [boosts,profiles]=await Promise.all([j(API+'/token-boosts/top/v1').catch(()=>[]),j(API+'/token-profiles/latest/v1').catch(()=>[])]);
+    const list=[...boosts,...profiles].filter(t=>t.chainId==='solana'&&ADDR.test(t.tokenAddress||'')).map(t=>t.tokenAddress);
+    discovered=[...new Set(list)].slice(0,45);
+  }catch(e){setStatus('err','Could not reach DexScreener: '+e.message)}
+}
+
+async function refresh(){
+  const addrs=[...new Set([...discovered,...S.extra,...Object.keys(S.pos)])].filter(a=>ADDR.test(a));
+  if(!addrs.length)return;
+  try{
+    for(let i=0;i<addrs.length;i+=30){
+      const pairs=await j(API+'/tokens/v1/solana/'+addrs.slice(i,i+30).join(','));
+      const best={};
+      for(const p of pairs){const a=p.baseToken?.address;if(!a||!addrs.includes(a))continue;
+        if(!best[a]||(p.liquidity?.usd||0)>(best[a].liquidity?.usd||0))best[a]=p}
+      for(const a in best)ingest(a,best[a]);
+    }
+    setStatus('on','Live · '+Object.keys(coins).length+' coins · updated '+new Date().toLocaleTimeString());
+  }catch(e){setStatus('err','Price update failed ('+e.message+'). Retrying…')}
+  for(const a of addrs)if(!(a in rug))queueRug(a);
+  score();bot();render();
+}
+
+function ingest(a,p){
+  const px=+p.priceUsd;
+  coins[a]={a,sym:p.baseToken.symbol,name:p.baseToken.name,price:px,ch:p.priceChange||{},liq:p.liquidity?.usd||0,
+    mcap:p.marketCap||p.fdv||0,vol:p.volume?.h24||0,tx:p.txns||{},created:p.pairCreatedAt,dex:p.dexId,pair:p.pairAddress,url:p.url};
+  let h=hist[a];
+  if(!h){const c=p.priceChange||{};h=hist[a]=[['h24',24*60],['h6',360],['h1',60],['m5',5]]
+    .filter(([k])=>c[k]!=null).map(([k])=>px/(1+c[k]/100))}
+  h.push(px);if(h.length>80)h.shift();
+}
+
+const rq=[];let rqBusy=false;
+function queueRug(a){rug[a]=null;rq.push(a);if(!rqBusy)drain()}
+async function drain(){rqBusy=true;
+  while(rq.length){const a=rq.shift();
+    try{rug[a]=await j('https://api.rugcheck.xyz/v1/tokens/'+a+'/report/summary')}catch(e){rug[a]='err'}
+    score();render();await new Promise(r=>setTimeout(r,1300))}
+  rqBusy=false}
+
+function checks(c){
+  const r=rug[c.a], risks=(r&&r!=='err'&&r.risks)||[];
+  const has=k=>risks.some(x=>(x.name||'').toLowerCase().includes(k));
+  const known=r&&r!=='err';
+  const age=c.created?(Date.now()-c.created)/60000:null;
+  const b=c.tx.h1?.buys||0,s=c.tx.h1?.sells||0;
+  return{known,age,b,s,
+    mint:known?(has('mint authority')?'ENABLED':'Revoked'):'Unknown',
+    freeze:known?(has('freeze authority')?'ENABLED':'Revoked'):'Unknown',
+    lp:known?(r.lpLockedPct!=null?Math.round(r.lpLockedPct)+'% locked':(has('lp unlocked')?'Unlocked':'OK')):'Unknown',
+    top:known?(has('top 10')||has('single holder')||has('high ownership')?'Concentrated':'Spread'):'Unknown',
+    dangerCount:risks.filter(x=>x.level==='danger').length};
+}
+
+function score(){
+  for(const a in coins){const c=coins[a],k=checks(c);let s=50;
+    if(c.liq<5000)s-=30;else if(c.liq<20000)s-=10;else if(c.liq>=200000)s+=15;else if(c.liq>=50000)s+=10;
+    if(k.age!=null){if(k.age<30)s-=15;else if(k.age<180)s-=5;else if(k.age>1440)s+=10}
+    if(k.s>k.b*1.5)s-=10;else if(k.b>k.s)s+=5;
+    if(c.liq&&c.mcap/c.liq>50)s-=10;
+    if(k.known){if(k.mint==='ENABLED')s-=30;if(k.freeze==='ENABLED')s-=30;if(k.top==='Concentrated')s-=15;
+      if(k.lp==='Unlocked')s-=15;s-=5*Math.max(0,k.dangerCount-2);if(!k.dangerCount)s+=10}
+    else s-=10;
+    c.score=Math.max(0,Math.min(100,Math.round(s)));
+    c.tag=(k.mint==='ENABLED'||k.freeze==='ENABLED'||c.score<35)?'dnb':c.score>=75?'low':c.score>=55?'watch':'danger';
+    c.k=k}
+}
+const TAG={low:['Low risk','t-low'],watch:['Watch','t-watch'],danger:['Danger','t-danger'],dnb:['Do not buy','t-dnb']};
+const tagHtml=t=>`<span class="tag ${TAG[t][1]}">${TAG[t][0]}</span>`;
+
+function spark(a){const h=hist[a]||[];if(h.length<2)return'';const mn=Math.min(...h),mx=Math.max(...h),r=mx-mn||1;
+  const pts=h.map((v,i)=>(i/(h.length-1)*88+1).toFixed(1)+','+(24-(v-mn)/r*22).toFixed(1)).join(' ');
+  return`<svg class="sp" viewBox="0 0 90 26"><polyline fill="none" stroke="${h.at(-1)>=h[0]?'#3ddc97':'#ff4a2e'}" stroke-width="1.5" points="${pts}"/></svg>`}
+
+function setStatus(k,t){$('dot').className='dot '+k;$('status').textContent=t}
+
+// ---------- paper trading ----------
+function impact(usdAmt,liq){return Math.min(0.5,liq?usdAmt/(liq/2):0.5)}
+function buy(a,amt,why){const c=coins[a];if(!c||!c.price)return'No price yet.';
+  amt=+amt;if(!(amt>0))return'Enter an amount.';if(amt>S.cash)return'Not enough paper cash.';
+  const eff=c.price*(1+impact(amt,c.liq)),tokens=amt*(1-FEE)/eff;
+  const p=S.pos[a]||{sym:c.sym,tokens:0,cost:0,opened:Date.now()};p.tokens+=tokens;p.cost+=amt;S.pos[a]=p;S.cash-=amt;
+  S.log.unshift({t:Date.now(),side:'BUY',sym:c.sym,usd:amt,price:eff,why});S.last[a]=Date.now();save();
+  return`Bought ${usd(amt)} of ${c.sym} at ${price(eff)}.`}
+function sell(a,why){const p=S.pos[a],c=coins[a];if(!p)return'No position.';if(!c||!c.price)return'No price yet.';
+  const gross=p.tokens*c.price,imp=impact(gross,c.liq),out=gross*(1-imp)*(1-FEE),pnl=out-p.cost;
+  S.cash+=out;delete S.pos[a];S.log.unshift({t:Date.now(),side:'SELL',sym:p.sym,usd:out,price:c.price*(1-imp),pnl,why});save();
+  return`Sold ${p.sym} for ${usd(out)} (${pnl>=0?'+':''}${usd(pnl)}).`}
+const value=a=>{const p=S.pos[a],c=coins[a];return c&&c.price?p.tokens*c.price*(1-FEE):p.cost};
+
+function bot(){if(!S.bot)return;const R=S.rules;
+  for(const a of Object.keys(S.pos)){const c=coins[a];if(!c||!c.price)continue;const p=S.pos[a],ch=(value(a)/p.cost-1)*100;
+    if(ch>=R.tp)botSell(a,'Take profit');else if(ch<=-R.sl)botSell(a,'Stop loss');
+    else if(Date.now()-p.opened>R.maxHold*60000)botSell(a,'Max hold');else if(c.tag==='dnb')botSell(a,'Turned unsafe')}
+  const cands=Object.values(coins).filter(c=>!S.pos[c.a]&&c.k&&c.k.known&&c.score>=R.minScore&&c.liq>=R.minLiq&&
+    c.k.age!=null&&c.k.age>=R.minAge&&(c.ch.m5??-99)>=R.minM5&&c.k.b>c.k.s&&c.tag!=='dnb'&&
+    !(S.last[c.a]&&Date.now()-S.last[c.a]<R.cool*60000)).sort((x,y)=>y.score-x.score);
+  for(const c of cands){if(Object.keys(S.pos).length>=R.maxPos||S.cash<R.size)break;
+    notify('Bot: '+buy(c.a,R.size,`Score ${c.score}, 5m ${(+c.ch.m5).toFixed(1)}%`))}
+}
+function botSell(a,why){notify('Bot ('+why+'): '+sell(a,why))}
+
+// ---------- render ----------
+function render(){
+  const list=Object.values(coins).filter(c=>c.tag&&(filter==='all'||c.tag===filter)).sort((a,b)=>b.score-a.score);
+  $('rows').innerHTML=list.length?list.map(c=>`<tr data-a="${esc(c.a)}" class="${c.a===selected?'sel':''}">
+    <td class="sym">${esc(c.sym)}${S.pos[c.a]?' <span class="tag t-low">HELD</span>':''}<small>${esc(c.name)}</small></td>
+    <td class="num">${price(c.price)}</td><td class="num">${pct(c.ch.m5)}</td><td class="num">${pct(c.ch.h1)}</td>
+    <td class="num">${usd(c.mcap)}</td><td class="num">${usd(c.liq)}</td><td class="num">${usd(c.vol)}</td>
+    <td>${spark(c.a)}</td><td class="num">${c.k.known?c.score:c.score+'?'}</td><td>${tagHtml(c.tag)}</td></tr>`).join('')
+    :'<tr><td colspan="10" class="muted">No coins in this filter yet.</td></tr>';
+  const eq=S.cash+Object.keys(S.pos).reduce((s,a)=>s+value(a),0),pnl=eq-START_CASH;
+  const closed=S.log.filter(x=>x.side==='SELL'),wins=closed.filter(x=>x.pnl>0).length;
+  $('sCash').textContent=usd(S.cash);$('sEq').textContent=usd(eq);
+  $('sPnl').innerHTML=`<span class="${pnl>=0?'up':'down'}">${pnl>=0?'+':''}${usd(pnl)}</span>`;
+  $('sWin').textContent=closed.length?Math.round(wins/closed.length*100)+'% ('+closed.length+')':'–';
+  if(D&&D.tray&&trayOn){const t=(pnl>=0?'+':'')+usd(pnl);if(t!==lastTray){lastTray=t;
+    D.tray.set({title:'VOID '+t,toolTip:'Paper equity '+usd(eq)+(S.bot?' · bot running':''),click:()=>D.window.show()}).catch(()=>{trayOn=false})}}
+  $('botBtn').textContent=S.bot?'Stop bot':'Start bot';$('botBtn').className=S.bot?'btn-green':'btn-red';
+  const pk=Object.keys(S.pos);
+  $('pos').innerHTML=pk.length?pk.map(a=>{const p=S.pos[a],c=coins[a],v=value(a),pl=v-p.cost;
+    return`<tr><td class="sym">${esc(p.sym)}</td><td class="num">${usd(p.cost)}</td><td class="num">${price(p.cost/p.tokens/(1-FEE))}</td>
+    <td class="num">${c?price(c.price):'–'}</td><td class="num ${pl>=0?'up':'down'}">${pl>=0?'+':''}${usd(pl)} (${((v/p.cost-1)*100).toFixed(1)}%)</td>
+    <td class="num">${mins(Date.now()-p.opened)}</td><td><button data-sell="${esc(a)}">Sell</button></td></tr>`}).join('')
+    :'<tr><td colspan="7" class="muted">No open positions.</td></tr>';
+  $('log').innerHTML=S.log.length?S.log.slice(0,200).map(x=>`<tr><td class="mono">${new Date(x.t).toLocaleTimeString()}</td>
+    <td class="${x.side==='BUY'?'up':'down'}">${x.side}</td><td>${esc(x.sym)}</td><td class="num">${usd(x.usd)}</td>
+    <td class="num">${price(x.price)}</td><td class="num">${x.pnl==null?'':`<span class="${x.pnl>=0?'up':'down'}">${x.pnl>=0?'+':''}${usd(x.pnl)}</span>`}</td>
+    <td class="muted">${esc(x.why)}</td></tr>`).join(''):'<tr><td colspan="7" class="muted">No trades yet.</td></tr>';
+  renderDetail();
+}
+
+let detailMsg='';
+function renderDetail(){const c=coins[selected];if(!c)return;const k=c.k||{},p=S.pos[c.a];
+  const col=c.tag==='low'?'var(--green)':c.tag==='watch'?'var(--amber)':'var(--red)';
+  const bad=v=>/ENABLED|Unlocked|Concentrated/.test(v)?'down':v==='Unknown'?'muted':'up';
+  const active=document.activeElement&&document.activeElement.id==='amt',amt=active?$('amt').value:($('amt')?.value||S.rules.size);
+  $('detail').innerHTML=`<h2>$${esc(c.sym)} ${tagHtml(c.tag)}</h2>
+   <div class="mono muted" style="font-size:11px;word-break:break-all">${esc(c.a)}</div>
+   <div style="margin-top:14px" class="muted">Safety score</div>
+   <div class="big">${c.score}<span class="muted" style="font-size:16px">/100${k.known?'':' · on-chain check pending'}</span></div>
+   <div class="meter"><i style="width:${c.score}%;background:${col}"></i></div>
+   <div class="checks">
+    <span>Mint authority</span><span class="${bad(k.mint)}">${k.mint}</span>
+    <span>Freeze authority</span><span class="${bad(k.freeze)}">${k.freeze}</span>
+    <span>LP status</span><span class="${bad(k.lp)}">${esc(k.lp)}</span>
+    <span>Top holders</span><span class="${bad(k.top)}">${k.top}</span>
+    <span>Liquidity</span><span>${usd(c.liq)}</span>
+    <span>Pair age</span><span>${k.age!=null?mins(k.age*60000):'–'}</span>
+    <span>Buys / sells (1h)</span><span class="${k.b>=k.s?'up':'down'}">${k.b} / ${k.s}</span>
+    <span>Price · 1h · 24h</span><span>${price(c.price)} · ${pct(c.ch.h1)} · ${pct(c.ch.h24)}</span>
+   </div>
+   <div class="links">
+    <a href="${esc(c.url)}" target="_blank" rel="noopener">DexScreener ↗</a>
+    <a href="https://rugcheck.xyz/tokens/${esc(c.a)}" target="_blank" rel="noopener">RugCheck ↗</a>
+    <a href="https://solscan.io/token/${esc(c.a)}" target="_blank" rel="noopener">Solscan ↗</a>
+    <a href="https://pump.fun/coin/${esc(c.a)}" target="_blank" rel="noopener">Pump.fun ↗</a>
+   </div>
+   <div class="trade"><input id="amt" type="number" min="1" value="${esc(amt)}"><button class="btn-green" id="buyBtn">Paper buy</button>
+   ${p?`<button class="btn-red" id="sellBtn">Sell all (${usd(value(c.a))})</button>`:''}</div>
+   <div class="msg" id="msg">${esc(detailMsg)}</div>`;
+  if(active){$('amt').focus()}
+}
+
+// ---------- rules UI ----------
+$('rules').innerHTML=RULES.map(([k,l])=>`<label>${l}<input type="number" data-r="${k}" value="${esc(S.rules[k])}"></label>`).join('');
+$('rules').addEventListener('input',e=>{const k=e.target.dataset.r;if(k&&e.target.value!==''){S.rules[k]=+e.target.value;save()}});
+
+// ---------- events ----------
+$('rows').addEventListener('click',e=>{const tr=e.target.closest('tr[data-a]');if(!tr)return;selected=tr.dataset.a;detailMsg='';render()});
+$('filters').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;filter=b.dataset.f;
+  for(const x of $('filters').children)x.classList.toggle('on',x===b);render()});
+$('detail').addEventListener('click',e=>{if(e.target.id==='buyBtn'){detailMsg=buy(selected,$('amt').value,'Manual');render()}
+  if(e.target.id==='sellBtn'){detailMsg=sell(selected,'Manual');render()}});
+$('pos').addEventListener('click',e=>{const a=e.target.dataset.sell;if(a){sell(a,'Manual');render()}});
+$('botBtn').addEventListener('click',()=>{S.bot=!S.bot;save();bot();render()});
+let resetArmed=false;
+$('resetBtn').addEventListener('click',()=>{if(!resetArmed){resetArmed=true;$('resetMsg').textContent='Click again to wipe positions and the log.';
+  setTimeout(()=>{resetArmed=false;$('resetMsg').textContent=''},4000);return}
+  const rules=S.rules;S={cash:START_CASH,pos:{},log:[],rules,extra:S.extra,last:{},bot:false};save();resetArmed=false;$('resetMsg').textContent='Reset to $1,000.';render()});
+function track(){const a=$('addIn').value.trim();if(!ADDR.test(a)){$('addIn').value='';$('addIn').placeholder='That does not look like a Solana address';return}
+  if(!S.extra.includes(a))S.extra.push(a);save();$('addIn').value='';selected=a;refresh()}
+$('addBtn').addEventListener('click',track);$('addIn').addEventListener('keydown',e=>{if(e.key==='Enter')track()});
+
+// ---------- loop ----------
+let trayOn=false,lastTray='',started=false;
+async function go(){if(started)return;started=true;$('gate').hidden=true;
+  await discover();await refresh();setInterval(refresh,15000);setInterval(discover,120000)}
+function gate(txt,btn,fn){$('gateTxt').textContent=txt;$('gateBtn').textContent=btn;$('gateBtn').onclick=fn;$('gate').hidden=false;
+  setStatus('err','Not connected')}
+
+function icon(){const c=document.createElement('canvas');c.width=c.height=256;const x=c.getContext('2d');
+  x.fillStyle='#0b0b0d';x.fillRect(0,0,256,256);const g=x.createRadialGradient(180,70,10,180,70,180);
+  g.addColorStop(0,'rgba(255,74,46,.75)');g.addColorStop(1,'rgba(255,74,46,0)');x.fillStyle=g;x.fillRect(0,0,256,256);
+  x.strokeStyle='#ff4a2e';x.lineWidth=10;x.beginPath();x.moveTo(30,190);x.lineTo(80,150);x.lineTo(120,170);x.lineTo(170,95);x.lineTo(226,60);x.stroke();
+  x.fillStyle='#ecebe8';x.font='bold 92px Arial Black, Arial, sans-serif';x.textAlign='center';x.fillText('V',128,120);
+  return c.toDataURL('image/png')}
+
+async function desktopMode(){
+  D.app.dock.setIcon(icon()).catch(()=>{});
+  D.window.setOptions({width:1320,height:880,minWidth:900,minHeight:600,backgroundColor:'#0b0b0d'}).catch(()=>{});
+  const connect=async()=>{
+    let st=await D.permissions.state().catch(()=>({}));
+    if(st['full-access']!=='granted')st=await D.permissions.request(['full-access','notifications','menu-bar']).catch(()=>st);
+    if(st['full-access']!=='granted'){gate('VOID Trader needs "full access" to fetch live prices with your computer\'s curl. It only calls DexScreener and RugCheck, and saves to VOID-Trader-save.json in your home folder.','Allow access',
+      ()=>D.permissions.manage().then(connect).catch(()=>{}));return}
+    const os=await D.os.platform().catch(()=>'');
+    const test=await D.childProcess.exec(os==='win32'?'where curl':'command -v curl',{timeout:10000}).catch(()=>({code:1}));
+    if(test.code!==0){gate('curl was not found on this computer, so live prices can\'t load.','Retry',connect);return}
+    viaCurl=true;
+    const saved=await D.fs.readFile(SAVE_PATH,'utf8').catch(()=>null);if(saved){load(saved);$('rules').querySelectorAll('input').forEach(i=>i.value=S.rules[i.dataset.r])}
+    trayOn=st['menu-bar']==='granted';render();go()};
+  const st=await D.permissions.state('full-access').catch(()=>'prompt');
+  if(st==='granted')connect();
+  else gate('Connect VOID Trader to live Solana prices. Your computer will ask you to allow access.','Connect',connect);
+}
+
+render();
+(async()=>{
+  let api=null;
+  if(window.claude&&claude.use)api=await Promise.race([claude.use('desktop').catch(()=>null),new Promise(r=>setTimeout(()=>r(null),10000))]);
+  if(api&&api.childProcess){D=api;return desktopMode()}
+  try{await j(API+'/token-profiles/latest/v1');go();return}catch(e){}
+  const inst=api&&api.install?await api.install.state().catch(()=>'unavailable'):'unavailable';
+  if(inst==='available')gate('Live prices only load in the desktop app. Install VOID Trader to run it.','Install as app',
+    ()=>api.install.request().then(r=>{if(r!=='installed')$('gateTxt').textContent='Install did not finish ('+r+'). Try again from the artifact menu.'}).catch(()=>{}));
+  else if(inst==='installed'&&api.install.open)gate('VOID Trader is installed on this computer.','Open app',()=>api.install.open().catch(()=>{}));
+  else gate('Live prices can\'t load here. Install it from the Claude desktop app (Install as app in this artifact\'s menu), or open the downloaded HTML file in Chrome.','Retry',()=>location.reload());
+})();
+}
+</script>
+<script>try{if(location.hostname.endsWith("github.io")&&"serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{})}catch(e){}</script>
+</body>
+</html>
