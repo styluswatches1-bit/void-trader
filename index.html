@@ -127,6 +127,7 @@ svg.sp{width:90px;height:26px;display:block}
     <h2>Bot rules</h2>
     <div class="rules" id="rules"></div>
     <div id="learnBox" style="margin-top:20px"></div>
+    <div id="discBox" style="margin-top:20px"></div>
     <p class="help">The bot buys a coin when every entry rule passes, and sells when take-profit, stop-loss or max hold time hits, or when the coin drops to "Do not buy". It only runs while this tab is open.</p>
     <div class="trade"><button id="resetBtn">Reset paper account</button><span id="resetMsg" class="msg"></span></div>
   </section>
@@ -168,6 +169,26 @@ function save(){try{localStorage.setItem('voidTrader',JSON.stringify(S))}catch(e
 load();
 function notify(t){if(D&&D.notification)D.notification.show({body:t}).catch(()=>{})}
 
+// ---------- Discord ----------
+const HOOK=/^https:\/\/(?:(?:ptb|canary)\.)?(?:discord|discordapp)\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;
+const KINDS=[['trades','Every buy and sell'],['learn','Learning changes'],['daily','Daily summary (8 pm)'],['problems','Problems (prices stop loading)']];
+function DC(){if(!S.discord)S.discord={url:'',on:{trades:true,learn:true,daily:true,problems:true},lastDay:''};return S.discord}
+const dq=[];let dBusy=false;
+function discord(kind,text){const d=DC();if(!HOOK.test(d.url)||!d.on[kind])return;dq.push(text.slice(0,1900));if(!dBusy)dDrain()}
+async function dSend(url,text){const body=JSON.stringify({username:'VOID Trader',content:text});
+  if(viaCurl){const r=await D.childProcess.exec('curl -s -f -m 15 -H "Content-Type: application/json" -d @- "'+url+'"',{timeout:20000,input:body});if(r.code!==0)throw new Error('curl '+r.code);return}
+  const f=new FormData();f.append('payload_json',body);await fetch(url,{method:'POST',body:f,mode:'no-cors'})}
+async function dDrain(){dBusy=true;while(dq.length){const t=dq.shift(),u=DC().url;if(!HOOK.test(u))break;
+    try{await dSend(u,t)}catch(e){}await new Promise(r=>setTimeout(r,2200))}dBusy=false}
+function alert2(kind,text){notify(text);discord(kind,text)}
+const today=()=>new Date().toLocaleDateString();
+function daily(){const d=DC();if(!d.on.daily||!HOOK.test(d.url)||d.lastDay===today()||new Date().getHours()<20)return;
+  d.lastDay=today();save();
+  const eq=S.cash+Object.keys(S.pos).reduce((s,a)=>s+value(a),0),start=new Date();start.setHours(0,0,0,0);
+  const sells=S.log.filter(x=>x.side==='SELL'&&x.t>=start.getTime()),pl=sells.reduce((s,x)=>s+x.pnl,0),w=sells.filter(x=>x.pnl>0).length;
+  discord('daily',`**VOID daily summary · ${today()}**\nEquity ${usd(eq)} (${eq>=START_CASH?'+':''}${usd(eq-START_CASH)} all-time)\nToday: ${sells.length} closed trade${sells.length===1?'':'s'}, ${pl>=0?'+':''}${usd(pl)}${sells.length?`, ${Math.round(w/sells.length*100)}% wins`:''}\nOpen positions: ${Object.keys(S.pos).length} · Bot ${S.bot?'running':'stopped'} · Learning ${L().on?'on':'off'}`)}
+let fails=0,down=false;
+
 const coins={};      // address -> data
 const rug={};        // address -> rugcheck summary | 'err'
 const hist={};       // address -> price history
@@ -200,8 +221,11 @@ async function refresh(){
         if(!best[a]||(p.liquidity?.usd||0)>(best[a].liquidity?.usd||0))best[a]=p}
       for(const a in best)ingest(a,best[a]);
     }
+    if(down){down=false;discord('problems','VOID Trader is back online. Prices are loading again.')}fails=0;
     setStatus('on','Live · '+Object.keys(coins).length+' coins · updated '+new Date().toLocaleTimeString());
-  }catch(e){setStatus('err','Price update failed ('+e.message+'). Retrying…')}
+  }catch(e){setStatus('err','Price update failed ('+e.message+'). Retrying…');
+    if(++fails===4&&!down){down=true;discord('problems','⚠️ VOID Trader can\'t load prices ('+e.message+'). The bot is paused until they come back.')}}
+  daily();
   for(const a of addrs)if(!(a in rug))queueRug(a);
   score();bot();render();
 }
@@ -283,9 +307,9 @@ function bot(){learn();if(!S.bot)return;const R=S.rules;
     c.k.age!=null&&c.k.age>=R.minAge&&(c.ch.m5??-99)>=R.minM5&&c.k.b>c.k.s&&c.tag!=='dnb'&&
     !(S.last[c.a]&&Date.now()-S.last[c.a]<R.cool*60000)).sort((x,y)=>y.score-x.score);
   for(const c of cands){if(Object.keys(S.pos).length>=R.maxPos||S.cash<R.size)break;
-    notify('Bot: '+buy(c.a,R.size,`Score ${c.score}, 5m ${(+c.ch.m5).toFixed(1)}%`))}
+    alert2('trades','🟢 Bot: '+buy(c.a,R.size,`Score ${c.score}, 5m ${(+c.ch.m5).toFixed(1)}%`))}
 }
-function botSell(a,why){notify('Bot ('+why+'): '+sell(a,why))}
+function botSell(a,why){const m=sell(a,why);alert2('trades',(/\(\+/.test(m)?'✅':'🔴')+' Bot ('+why+'): '+m)}
 
 // ---------- learning ----------
 // Every REVIEW closed bot trades, test making each entry rule one step stricter on the bot's
@@ -312,7 +336,7 @@ function learn(){const l=L();if(!l.on)return;const all=botTrades();
   const msg=best?`Raised ${LBL[best.k]} from ${best.cur} to ${best.nxt}. ${best.why}`:`Reviewed ${recent.length} trades: no rule change clearly helps yet, so nothing changed.`;
   if(best){S.rules[best.k]=best.nxt;syncRules()}
   l.hist.unshift({t:Date.now(),k:best&&best.k,from:best&&best.cur,to:best&&best.nxt,msg,at:all.length});
-  S.log.unshift({t:Date.now(),side:'LEARN',sym:'–',usd:null,price:null,why:msg});save();notify('VOID learned: '+msg)}
+  S.log.unshift({t:Date.now(),side:'LEARN',sym:'–',usd:null,price:null,why:msg});save();alert2('learn','🧠 VOID learned: '+msg)}
 function syncRules(){$('rules').querySelectorAll('input').forEach(i=>i.value=S.rules[i.dataset.r])}
 function renderLearn(){const l=L(),n=botTrades().length,left=REVIEW-(n-l.since);
   const changes=l.hist.filter(h=>h.k);
@@ -330,6 +354,23 @@ document.addEventListener('click',e=>{
   if(u!=null){const h=L().hist[+u];if(h&&h.k&&!h.undone){S.rules[h.k]=h.from;h.undone=true;syncRules();
     S.log.unshift({t:Date.now(),side:'LEARN',sym:'–',usd:null,price:null,why:`Undid: ${LBL[h.k]} back to ${h.from}.`});save();render()}}});
 
+let discMsg='';
+function renderDisc(){const d=DC(),ok=HOOK.test(d.url),f=document.activeElement&&document.activeElement.id==='hookIn';
+  if(f)return;
+  $('discBox').innerHTML=`<h2>Discord alerts</h2>
+   <p class="muted" style="font-size:13px;margin:0 0 8px">In Discord: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL. Paste it here. Keep it private: anyone with it can post in that channel.</p>
+   <div class="add"><input id="hookIn" type="password" placeholder="https://discord.com/api/webhooks/…" value="${esc(d.url)}" spellcheck="false"><button id="hookSave">Save</button></div>
+   ${ok?`<div style="display:grid;gap:4px;font-size:14px">${KINDS.map(([k,l])=>`<label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" data-dk="${k}" ${d.on[k]?'checked':''} style="width:18px;height:18px">${l}</label>`).join('')}</div>
+   <div class="trade"><button id="hookTest">Send test message</button><button id="hookOff">Remove webhook</button></div>`:''}
+   <div class="msg">${esc(discMsg)}</div>`}
+$('discBox').addEventListener('click',e=>{const d=DC();
+  if(e.target.id==='hookSave'){const v=$('hookIn').value.trim();if(!HOOK.test(v)){discMsg='That isn\'t a Discord webhook link. It should start with https://discord.com/api/webhooks/';}
+    else{d.url=v;save();discMsg='Saved. Send a test message to check it.'}$('hookIn').blur();renderDisc()}
+  if(e.target.id==='hookTest'){dq.push('👋 VOID Trader is connected. Alerts will show up here.');if(!dBusy)dDrain();
+    discMsg='Test sent. Check your Discord channel; if nothing shows up within a minute, re-copy the webhook link.';renderDisc()}
+  if(e.target.id==='hookOff'){d.url='';save();discMsg='Webhook removed.';renderDisc()}});
+$('discBox').addEventListener('change',e=>{const k=e.target.dataset.dk;if(k){DC().on[k]=e.target.checked;save()}});
+
 // ---------- render ----------
 function render(){
   const list=Object.values(coins).filter(c=>c.tag&&(filter==='all'||c.tag===filter)).sort((a,b)=>b.score-a.score);
@@ -343,7 +384,7 @@ function render(){
   const closed=S.log.filter(x=>x.side==='SELL'),wins=closed.filter(x=>x.pnl>0).length;
   $('sCash').textContent=usd(S.cash);$('sEq').textContent=usd(eq);
   $('sPnl').innerHTML=`<span class="${pnl>=0?'up':'down'}">${pnl>=0?'+':''}${usd(pnl)}</span>`;
-  renderLearn();
+  renderLearn();renderDisc();
   $('sWin').textContent=closed.length?Math.round(wins/closed.length*100)+'% ('+closed.length+')':'–';
   if(D&&D.tray&&trayOn){const t=(pnl>=0?'+':'')+usd(pnl);if(t!==lastTray){lastTray=t;
     D.tray.set({title:'VOID '+t,toolTip:'Paper equity '+usd(eq)+(S.bot?' · bot running':''),click:()=>D.window.show()}).catch(()=>{trayOn=false})}}
@@ -401,8 +442,8 @@ $('rules').addEventListener('input',e=>{const k=e.target.dataset.r;if(k&&e.targe
 $('rows').addEventListener('click',e=>{const tr=e.target.closest('tr[data-a]');if(!tr)return;selected=tr.dataset.a;detailMsg='';render()});
 $('filters').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;filter=b.dataset.f;
   for(const x of $('filters').children)x.classList.toggle('on',x===b);render()});
-$('detail').addEventListener('click',e=>{if(e.target.id==='buyBtn'){detailMsg=buy(selected,$('amt').value,'Manual');render()}
-  if(e.target.id==='sellBtn'){detailMsg=sell(selected,'Manual');render()}});
+$('detail').addEventListener('click',e=>{if(e.target.id==='buyBtn'){detailMsg=buy(selected,$('amt').value,'Manual');if(/^Bought/.test(detailMsg))discord('trades','🟢 You: '+detailMsg);render()}
+  if(e.target.id==='sellBtn'){detailMsg=sell(selected,'Manual');if(/^Sold/.test(detailMsg))discord('trades','You: '+detailMsg);render()}});
 $('pos').addEventListener('click',e=>{const a=e.target.dataset.sell;if(a){sell(a,'Manual');render()}});
 $('botBtn').addEventListener('click',()=>{S.bot=!S.bot;save();bot();render()});
 let resetArmed=false;
