@@ -188,11 +188,19 @@ function daily(){const d=DC();if(!d.on.daily||!HOOK.test(d.url)||d.lastDay===tod
   d.lastDay=today();save();
   const eq=S.cash+Object.keys(S.pos).reduce((s,a)=>s+value(a),0),start=new Date();start.setHours(0,0,0,0);
   const sells=S.log.filter(x=>x.side==='SELL'&&x.t>=start.getTime()),pl=sells.reduce((s,x)=>s+x.pnl,0),w=sells.filter(x=>x.pnl>0).length;
-  discord('daily',`**VOID daily summary · ${today()}**\nEquity ${usd(eq)} (${eq>=START_CASH?'+':''}${usd(eq-START_CASH)} all-time)\nToday: ${sells.length} closed trade${sells.length===1?'':'s'}, ${pl>=0?'+':''}${usd(pl)}${sells.length?`, ${Math.round(w/sells.length*100)}% wins`:''}\nOpen positions: ${Object.keys(S.pos).length} · Bot ${S.bot?'running':'stopped'} · Learning ${L().on?'on':'off'}`)}
+  discord('daily',`**VOID daily summary · ${today()}**\nEquity ${usd(eq)} (${eq>=START_CASH?'+':''}${usd(eq-START_CASH)} all-time)\nToday: ${sells.length} closed trade${sells.length===1?'':'s'}, ${pl>=0?'+':''}${usd(pl)}${sells.length?`, ${Math.round(w/sells.length*100)}% wins`:''}\nOpen positions: ${Object.keys(S.pos).length} · Bot ${S.bot?'running':'stopped'} · Learning ${L().on?'on':'off'}${DQ.fails?`\nData: ${DQ.fails} failed price update${DQ.fails===1?'':'s'} this session (bot paused during them)`:''}`)}
 let fails=0,down=false;
 
 const coins={};      // address -> data
 const rug={};        // address -> rugcheck summary | 'err'
+const rugAt={};      // address -> when the last RugCheck answer (or error) came back
+const rugPending=new Set();
+// ---------- data quality ----------
+// The bot only acts on a coin whose price arrived in the last STALE_MS. Older data is treated as unknown.
+const STALE_MS=45000, RUG_RECHECK=30*60000, RUG_RETRY=5*60000;
+const isFresh=c=>!!(c&&c.price&&c.at&&Date.now()-c.at<=STALE_MS);
+const ageS=c=>c&&c.at?Math.round((Date.now()-c.at)/1000):null;
+const DQ={skips:0,fails:0,since:Date.now()}; // this session's data problems, shown in reports
 const hist={};       // address -> price history
 let discovered=[], filter='all', selected=null;
 
@@ -215,6 +223,7 @@ async function discover(){
 async function refresh(){
   const addrs=[...new Set([...discovered,...S.extra,...Object.keys(S.pos)])].filter(a=>ADDR.test(a));
   if(!addrs.length)return;
+  let ok=true;
   try{
     for(let i=0;i<addrs.length;i+=30){
       const pairs=await j(API+'/tokens/v1/solana/'+addrs.slice(i,i+30).join(','));
@@ -224,17 +233,21 @@ async function refresh(){
       for(const a in best)ingest(a,best[a]);
     }
     if(down){down=false;discord('problems','VOID Trader is back online. Prices are loading again.')}fails=0;
-    setStatus('on','Live · '+Object.keys(coins).length+' coins · updated '+new Date().toLocaleTimeString());
-  }catch(e){setStatus('err','Price update failed ('+e.message+'). Retrying…');
+    const old=Object.values(coins).filter(c=>!isFresh(c)).length;
+    setStatus('on','Live · '+Object.keys(coins).length+' coins'+(old?` (${old} with old prices, skipped)`:'')+' · updated '+new Date().toLocaleTimeString());
+  }catch(e){ok=false;DQ.fails++;setStatus('err','Price update failed ('+e.message+'). Bot paused, retrying…');
     if(++fails===4&&!down){down=true;discord('problems','⚠️ VOID Trader can\'t load prices ('+e.message+'). The bot is paused until they come back.')}}
   daily();
-  for(const a of addrs)if(!(a in rug))queueRug(a);
-  score();bot();render();
+  const now=Date.now();
+  for(const a of addrs){if(rugPending.has(a))continue;
+    if(!(a in rug)||(rug[a]==='err'&&now-(rugAt[a]||0)>RUG_RETRY)||(rug[a]&&now-(rugAt[a]||0)>RUG_RECHECK))queueRug(a)}
+  score();if(ok)bot();render();
 }
 
 function ingest(a,p){
   const px=+p.priceUsd;
-  coins[a]={a,sym:p.baseToken.symbol,name:p.baseToken.name,price:px,ch:p.priceChange||{},liq:p.liquidity?.usd||0,
+  if(!(px>0)){if(coins[a])coins[a].at=0;return} // no usable price: keep the coin but mark its data as old
+  coins[a]={a,at:Date.now(),sym:p.baseToken.symbol,name:p.baseToken.name,price:px,ch:p.priceChange||{},liq:p.liquidity?.usd||0,
     mcap:p.marketCap||p.fdv||0,vol:p.volume?.h24||0,tx:p.txns||{},created:p.pairCreatedAt,dex:p.dexId,pair:p.pairAddress,url:p.url};
   let h=hist[a];
   if(!h){const c=p.priceChange||{};h=hist[a]=[['h24',24*60],['h6',360],['h1',60],['m5',5]]
@@ -243,10 +256,13 @@ function ingest(a,p){
 }
 
 const rq=[];let rqBusy=false;
-function queueRug(a){rug[a]=null;rq.push(a);if(!rqBusy)drain()}
+// A re-check keeps the previous answer until the new one arrives, so a coin never looks "unknown" mid-check.
+// A failed re-check keeps the last good answer; a coin that never got one is retried every few minutes.
+function queueRug(a){if(!(a in rug))rug[a]=null;rugPending.add(a);rq.push(a);if(!rqBusy)drain()}
 async function drain(){rqBusy=true;
   while(rq.length){const a=rq.shift();
-    try{rug[a]=await j('https://api.rugcheck.xyz/v1/tokens/'+a+'/report/summary')}catch(e){rug[a]='err'}
+    try{rug[a]=await j('https://api.rugcheck.xyz/v1/tokens/'+a+'/report/summary')}catch(e){if(!rug[a])rug[a]='err'}
+    rugAt[a]=Date.now();rugPending.delete(a);
     score();render();await new Promise(r=>setTimeout(r,1300))}
   rqBusy=false}
 
@@ -291,26 +307,33 @@ function impact(usdAmt,liq){return Math.min(0.5,liq?usdAmt/(liq/2):0.5)}
 function buy(a,amt,why){const c=coins[a];if(!c||!c.price)return'No price yet.';
   amt=+amt;if(!(amt>0))return'Enter an amount.';if(amt>S.cash)return'Not enough paper cash.';
   const eff=c.price*(1+impact(amt,c.liq)),tokens=amt*(1-FEE)/eff;
-  const p=S.pos[a]||{sym:c.sym,tokens:0,cost:0,opened:Date.now(),bot:why!=='Manual',f:{score:c.score,liq:c.liq,age:c.k&&c.k.age,m5:+c.ch.m5||0}};p.tokens+=tokens;p.cost+=amt;S.pos[a]=p;S.cash-=amt;
-  S.log.unshift({t:Date.now(),side:'BUY',sym:c.sym,usd:amt,price:eff,why});S.last[a]=Date.now();save();
+  const p=S.pos[a]||{sym:c.sym,tokens:0,cost:0,opened:Date.now(),bot:why!=='Manual',f:{score:c.score,liq:c.liq,age:c.k&&c.k.age,m5:+c.ch.m5||0,dAge:ageS(c)}};p.tokens+=tokens;p.cost+=amt;S.pos[a]=p;S.cash-=amt;
+  S.log.unshift({t:Date.now(),side:'BUY',sym:c.sym,usd:amt,price:eff,why,dAge:ageS(c),rugAge:rugAt[a]?Math.round((Date.now()-rugAt[a])/60000):null});S.last[a]=Date.now();save();
   return`Bought ${usd(amt)} of ${c.sym} at ${price(eff)}.`}
 function sell(a,why){const p=S.pos[a],c=coins[a];if(!p)return'No position.';if(!c||!c.price)return'No price yet.';
   const gross=p.tokens*c.price,imp=impact(gross,c.liq),out=gross*(1-imp)*(1-FEE),pnl=out-p.cost;
-  S.cash+=out;delete S.pos[a];S.log.unshift({t:Date.now(),side:'SELL',sym:p.sym,usd:out,price:c.price*(1-imp),pnl,why,cost:p.cost,f:p.f,bot:p.bot});save();
+  S.cash+=out;delete S.pos[a];S.log.unshift({t:Date.now(),side:'SELL',sym:p.sym,usd:out,price:c.price*(1-imp),pnl,why,cost:p.cost,f:p.f,bot:p.bot,dAge:ageS(c)});save();
   if(p.bot)learn();
   return`Sold ${p.sym} for ${usd(out)} (${pnl>=0?'+':''}${usd(pnl)}).`}
 const value=a=>{const p=S.pos[a],c=coins[a];return c&&c.price?p.tokens*c.price*(1-FEE):p.cost};
 
 function bot(){learn();if(!S.bot)return;const R=S.rules;
-  for(const a of Object.keys(S.pos)){const c=coins[a];if(!c||!c.price)continue;const p=S.pos[a],ch=(value(a)/p.cost-1)*100;
+  for(const a of Object.keys(S.pos)){const c=coins[a];if(!c||!c.price)continue;
+    if(!isFresh(c)){DQ.skips++;staleAlert(a);continue} // never sell on an old price; wait for a fresh one
+    delete staleWarned[a];
+    const p=S.pos[a],ch=(value(a)/p.cost-1)*100;
     if(ch>=R.tp)botSell(a,'Take profit');else if(ch<=-R.sl)botSell(a,'Stop loss');
     else if(Date.now()-p.opened>R.maxHold*60000)botSell(a,'Max hold');else if(c.tag==='dnb')botSell(a,'Turned unsafe')}
-  const cands=Object.values(coins).filter(c=>!S.pos[c.a]&&c.k&&c.k.known&&c.score>=R.minScore&&c.liq>=R.minLiq&&
+  const cands=Object.values(coins).filter(c=>!S.pos[c.a]&&isFresh(c)&&c.k&&c.k.known&&c.score>=R.minScore&&c.liq>=R.minLiq&&
     c.k.age!=null&&c.k.age>=R.minAge&&(c.ch.m5??-99)>=R.minM5&&(c.ch.m5??99)<=R.maxM5&&c.k.b>c.k.s&&c.tag!=='dnb'&&
     !(S.last[c.a]&&Date.now()-S.last[c.a]<R.cool*60000)).sort((x,y)=>y.score-x.score);
   for(const c of cands){if(Object.keys(S.pos).length>=R.maxPos||S.cash<R.size)break;
-    alert2('trades','🟢 Bot: '+buy(c.a,R.size,`Score ${c.score}, 5m ${(+c.ch.m5).toFixed(1)}%`))}
+    alert2('trades','🟢 Bot: '+buy(c.a,R.size,`Score ${c.score}, 5m ${(+c.ch.m5).toFixed(1)}%, price ${ageS(c)}s old`))}
 }
+// Warn once on Discord when a held coin's price has been stuck for 5+ minutes.
+const staleWarned={};
+function staleAlert(a){const c=coins[a];if(!c||staleWarned[a]||(c.at&&Date.now()-c.at<5*60000))return;staleWarned[a]=true;
+  discord('problems',`⚠️ No fresh price for ${S.pos[a].sym} in over 5 minutes. The bot is holding it and won't sell until prices come back. It may have been delisted or rugged; check DexScreener.`)}
 function botSell(a,why){const m=sell(a,why);alert2('trades',(/\(\+/.test(m)?'✅':'🔴')+' Bot ('+why+'): '+m)}
 
 // ---------- learning ----------
@@ -393,7 +416,7 @@ function render(){
   const list=Object.values(coins).filter(c=>c.tag&&(filter==='all'||c.tag===filter)).sort((a,b)=>b.score-a.score);
   $('rows').innerHTML=list.length?list.map(c=>`<tr data-a="${esc(c.a)}" class="${c.a===selected?'sel':''}">
     <td class="sym">${esc(c.sym)}${S.pos[c.a]?' <span class="tag t-low">HELD</span>':''}<small>${esc(c.name)}</small></td>
-    <td class="num">${price(c.price)}</td><td class="num">${pct(c.ch.m5)}</td><td class="num">${pct(c.ch.h1)}</td>
+    <td class="num">${price(c.price)}${isFresh(c)?'':' <span class="muted" title="Price is more than 45s old; the bot ignores this coin until it updates">(old)</span>'}</td><td class="num">${pct(c.ch.m5)}</td><td class="num">${pct(c.ch.h1)}</td>
     <td class="num">${usd(c.mcap)}</td><td class="num">${usd(c.liq)}</td><td class="num">${usd(c.vol)}</td>
     <td>${spark(c.a)}</td><td class="num">${c.k.known?c.score:c.score+'?'}</td><td>${tagHtml(c.tag)}</td></tr>`).join('')
     :'<tr><td colspan="10" class="muted">No coins in this filter yet.</td></tr>';
@@ -409,7 +432,7 @@ function render(){
   const pk=Object.keys(S.pos);
   $('pos').innerHTML=pk.length?pk.map(a=>{const p=S.pos[a],c=coins[a],v=value(a),pl=v-p.cost;
     return`<tr><td class="sym">${esc(p.sym)}</td><td class="num">${usd(p.cost)}</td><td class="num">${price(p.cost/p.tokens/(1-FEE))}</td>
-    <td class="num">${c?price(c.price):'–'}</td><td class="num ${pl>=0?'up':'down'}">${pl>=0?'+':''}${usd(pl)} (${((v/p.cost-1)*100).toFixed(1)}%)</td>
+    <td class="num">${c?price(c.price)+(isFresh(c)?'':' <span class="muted">(old)</span>'):'–'}</td><td class="num ${pl>=0?'up':'down'}">${pl>=0?'+':''}${usd(pl)} (${((v/p.cost-1)*100).toFixed(1)}%)</td>
     <td class="num">${mins(Date.now()-p.opened)}</td><td><button data-sell="${esc(a)}">Sell</button></td></tr>`}).join('')
     :'<tr><td colspan="7" class="muted">No open positions.</td></tr>';
   $('log').innerHTML=S.log.length?S.log.slice(0,200).map(x=>`<tr><td class="mono">${new Date(x.t).toLocaleTimeString()}</td>
@@ -468,10 +491,11 @@ function report(){const pv=a=>{const p=S.pos[a],c=coins[a];return c&&c.price?p.t
   const eq=S.cash+Object.keys(S.pos).reduce((s,a)=>s+pv(a),0),sells=S.log.filter(x=>x.side==='SELL'),w=sells.filter(x=>x.pnl>0).length;
   const lines=['VOID Trader report '+new Date().toLocaleString(),
    `Equity ${usd(eq)} · P&L ${eq>=START_CASH?'+':''}${usd(eq-START_CASH)} · ${sells.length} closed · win rate ${sells.length?Math.round(w/sells.length*100)+'%':'–'} · bot ${S.bot?'on':'off'}`,
+   `Data: ${DQ.fails} failed price updates, ${DQ.skips} bot checks skipped for old prices since ${new Date(DQ.since).toLocaleTimeString()}`,
    'Rules '+RULES.map(([k])=>k+'='+S.rules[k]).join(' '),
    'Open: '+(Object.keys(S.pos).map(a=>{const p=S.pos[a];return p.sym+' '+((pv(a)/p.cost-1)*100).toFixed(1)+'% '+mins(Date.now()-p.opened)}).join('; ')||'none'),
-   'Log (newest first): time | side | coin | usd | pnl | why'];
-  for(const x of S.log.slice(0,80))lines.push(`${new Date(x.t).toLocaleTimeString()} | ${x.side} | ${x.sym} | ${x.usd==null?'':usd(x.usd)} | ${x.pnl==null?'':usd(x.pnl)} | ${x.why||''}`);
+   'Log (newest first): time | side | coin | usd | pnl | why | data age'];
+  for(const x of S.log.slice(0,80))lines.push(`${new Date(x.t).toLocaleTimeString()} | ${x.side} | ${x.sym} | ${x.usd==null?'':usd(x.usd)} | ${x.pnl==null?'':usd(x.pnl)} | ${x.why||''}${x.dAge!=null?` | price ${x.dAge}s old`:''}${x.rugAge!=null?`, rugcheck ${x.rugAge}m old`:''}`);
   return lines.join('\n')}
 $('copyBtn').addEventListener('click',async()=>{const t=report();
   try{await navigator.clipboard.writeText(t);$('resetMsg').textContent='Copied. Paste it into your Claude chat.';$('copyBox').hidden=true}
