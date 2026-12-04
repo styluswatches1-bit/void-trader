@@ -130,7 +130,8 @@ svg.sp{width:90px;height:26px;display:block}
     <div id="learnBox" style="margin-top:20px"></div>
     <div id="discBox" style="margin-top:20px"></div>
     <p class="help">The bot buys a coin when every entry rule passes, and sells when take-profit, stop-loss or max hold time hits, or when the coin drops to "Do not buy". It only runs while this tab is open.</p>
-    <div class="trade"><button id="resetBtn">Reset paper account</button><span id="resetMsg" class="msg"></span></div>
+    <div class="trade"><button id="resetBtn">Reset paper account</button><button id="copyBtn">Copy report for Claude</button><span id="resetMsg" class="msg"></span></div>
+    <textarea id="copyBox" readonly hidden style="width:100%;height:120px;margin-top:8px;background:#0e0e11;color:var(--ink);border:1px solid var(--line);font:12px/1.4 monospace"></textarea>
   </section>
   <section class="panel">
     <h2>Open positions</h2>
@@ -145,8 +146,8 @@ svg.sp{width:90px;height:26px;display:block}
 const API='https://api.dexscreener.com';
 const START_CASH=1000, FEE=0.01;
 const RULES=[
- ['size','Buy size ($)',50],['maxPos','Max open positions',4],['minScore','Min safety score',70],
- ['minLiq','Min liquidity ($)',30000],['minAge','Min pair age (min)',60],['minM5','Min 5m change (%)',2],
+ ['size','Buy size ($)',50],['maxPos','Max open positions',4],['minScore','Min safety score',78],
+ ['minLiq','Min liquidity ($)',30000],['minAge','Min pair age (min)',60],['minM5','Min 5m change (%)',6],['maxM5','Max 5m change (%)',25],
  ['tp','Take profit (%)',40],['sl','Stop loss (%)',20],['maxHold','Max hold (min)',120],['cool','Re-buy cooldown (min)',60]];
 
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -163,7 +164,7 @@ let D=null;          // desktop API when running as an installed app
 let S;
 const fresh=()=>({cash:START_CASH,pos:{},log:[],rules:Object.fromEntries(RULES.map(r=>[r[0],r[2]])),extra:[],last:{},bot:false});
 function load(txt){try{S=JSON.parse(txt??localStorage.getItem('voidTrader'))}catch(e){S=null}
-  if(!S||!S.rules)S=fresh();S.extra=(S.extra||[]).filter(a=>ADDR.test(a));}
+  if(!S||!S.rules)S=fresh();for(const r of RULES)if(S.rules[r[0]]==null)S.rules[r[0]]=r[2];S.extra=(S.extra||[]).filter(a=>ADDR.test(a));}
 let saveT=null;
 function save(){try{localStorage.setItem('voidTrader',JSON.stringify(S))}catch(e){}
   if(D&&D.fs&&!saveT)saveT=setTimeout(()=>{saveT=null;D.fs.writeFile(SAVE_PATH,JSON.stringify(S),'utf8').catch(()=>{})},1000)}
@@ -305,7 +306,7 @@ function bot(){learn();if(!S.bot)return;const R=S.rules;
     if(ch>=R.tp)botSell(a,'Take profit');else if(ch<=-R.sl)botSell(a,'Stop loss');
     else if(Date.now()-p.opened>R.maxHold*60000)botSell(a,'Max hold');else if(c.tag==='dnb')botSell(a,'Turned unsafe')}
   const cands=Object.values(coins).filter(c=>!S.pos[c.a]&&c.k&&c.k.known&&c.score>=R.minScore&&c.liq>=R.minLiq&&
-    c.k.age!=null&&c.k.age>=R.minAge&&(c.ch.m5??-99)>=R.minM5&&c.k.b>c.k.s&&c.tag!=='dnb'&&
+    c.k.age!=null&&c.k.age>=R.minAge&&(c.ch.m5??-99)>=R.minM5&&(c.ch.m5??99)<=R.maxM5&&c.k.b>c.k.s&&c.tag!=='dnb'&&
     !(S.last[c.a]&&Date.now()-S.last[c.a]<R.cool*60000)).sort((x,y)=>y.score-x.score);
   for(const c of cands){if(Object.keys(S.pos).length>=R.maxPos||S.cash<R.size)break;
     alert2('trades','🟢 Bot: '+buy(c.a,R.size,`Score ${c.score}, 5m ${(+c.ch.m5).toFixed(1)}%`))}
@@ -463,6 +464,18 @@ $('detail').addEventListener('click',e=>{if(e.target.id==='buyBtn'){detailMsg=bu
 $('pos').addEventListener('click',e=>{const a=e.target.dataset.sell;if(a){sell(a,'Manual');render()}});
 $('botBtn').addEventListener('click',()=>{S.bot=!S.bot;save();bot();render()});
 let resetArmed=false;
+function report(){const pv=a=>{const p=S.pos[a],c=coins[a];return c&&c.price?p.tokens*c.price*(1-FEE):p.cost};
+  const eq=S.cash+Object.keys(S.pos).reduce((s,a)=>s+pv(a),0),sells=S.log.filter(x=>x.side==='SELL'),w=sells.filter(x=>x.pnl>0).length;
+  const lines=['VOID Trader report '+new Date().toLocaleString(),
+   `Equity ${usd(eq)} · P&L ${eq>=START_CASH?'+':''}${usd(eq-START_CASH)} · ${sells.length} closed · win rate ${sells.length?Math.round(w/sells.length*100)+'%':'–'} · bot ${S.bot?'on':'off'}`,
+   'Rules '+RULES.map(([k])=>k+'='+S.rules[k]).join(' '),
+   'Open: '+(Object.keys(S.pos).map(a=>{const p=S.pos[a];return p.sym+' '+((pv(a)/p.cost-1)*100).toFixed(1)+'% '+mins(Date.now()-p.opened)}).join('; ')||'none'),
+   'Log (newest first): time | side | coin | usd | pnl | why'];
+  for(const x of S.log.slice(0,80))lines.push(`${new Date(x.t).toLocaleTimeString()} | ${x.side} | ${x.sym} | ${x.usd==null?'':usd(x.usd)} | ${x.pnl==null?'':usd(x.pnl)} | ${x.why||''}`);
+  return lines.join('\n')}
+$('copyBtn').addEventListener('click',async()=>{const t=report();
+  try{await navigator.clipboard.writeText(t);$('resetMsg').textContent='Copied. Paste it into your Claude chat.';$('copyBox').hidden=true}
+  catch(e){$('copyBox').value=t;$('copyBox').hidden=false;$('copyBox').select();$('resetMsg').textContent='Press Ctrl+C, then paste into Claude.'}});
 $('resetBtn').addEventListener('click',()=>{if(!resetArmed){resetArmed=true;$('resetMsg').textContent='Click again to wipe positions and the log.';
   setTimeout(()=>{resetArmed=false;$('resetMsg').textContent=''},4000);return}
   const rules=S.rules,L=S.learn;S={cash:START_CASH,pos:{},log:[],rules,extra:S.extra,last:{},bot:false,learn:{on:L?L.on:true,since:0,hist:L?L.hist:[]}};save();resetArmed=false;$('resetMsg').textContent='Reset to $1,000.';render()});
