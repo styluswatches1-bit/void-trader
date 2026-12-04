@@ -126,6 +126,7 @@ svg.sp{width:90px;height:26px;display:block}
   <section class="panel">
     <h2>Bot rules</h2>
     <div class="rules" id="rules"></div>
+    <div id="learnBox" style="margin-top:20px"></div>
     <p class="help">The bot buys a coin when every entry rule passes, and sells when take-profit, stop-loss or max hold time hits, or when the coin drops to "Do not buy". It only runs while this tab is open.</p>
     <div class="trade"><button id="resetBtn">Reset paper account</button><span id="resetMsg" class="msg"></span></div>
   </section>
@@ -264,16 +265,17 @@ function impact(usdAmt,liq){return Math.min(0.5,liq?usdAmt/(liq/2):0.5)}
 function buy(a,amt,why){const c=coins[a];if(!c||!c.price)return'No price yet.';
   amt=+amt;if(!(amt>0))return'Enter an amount.';if(amt>S.cash)return'Not enough paper cash.';
   const eff=c.price*(1+impact(amt,c.liq)),tokens=amt*(1-FEE)/eff;
-  const p=S.pos[a]||{sym:c.sym,tokens:0,cost:0,opened:Date.now()};p.tokens+=tokens;p.cost+=amt;S.pos[a]=p;S.cash-=amt;
+  const p=S.pos[a]||{sym:c.sym,tokens:0,cost:0,opened:Date.now(),bot:why!=='Manual',f:{score:c.score,liq:c.liq,age:c.k&&c.k.age,m5:+c.ch.m5||0}};p.tokens+=tokens;p.cost+=amt;S.pos[a]=p;S.cash-=amt;
   S.log.unshift({t:Date.now(),side:'BUY',sym:c.sym,usd:amt,price:eff,why});S.last[a]=Date.now();save();
   return`Bought ${usd(amt)} of ${c.sym} at ${price(eff)}.`}
 function sell(a,why){const p=S.pos[a],c=coins[a];if(!p)return'No position.';if(!c||!c.price)return'No price yet.';
   const gross=p.tokens*c.price,imp=impact(gross,c.liq),out=gross*(1-imp)*(1-FEE),pnl=out-p.cost;
-  S.cash+=out;delete S.pos[a];S.log.unshift({t:Date.now(),side:'SELL',sym:p.sym,usd:out,price:c.price*(1-imp),pnl,why});save();
+  S.cash+=out;delete S.pos[a];S.log.unshift({t:Date.now(),side:'SELL',sym:p.sym,usd:out,price:c.price*(1-imp),pnl,why,cost:p.cost,f:p.f,bot:p.bot});save();
+  if(p.bot)learn();
   return`Sold ${p.sym} for ${usd(out)} (${pnl>=0?'+':''}${usd(pnl)}).`}
 const value=a=>{const p=S.pos[a],c=coins[a];return c&&c.price?p.tokens*c.price*(1-FEE):p.cost};
 
-function bot(){if(!S.bot)return;const R=S.rules;
+function bot(){learn();if(!S.bot)return;const R=S.rules;
   for(const a of Object.keys(S.pos)){const c=coins[a];if(!c||!c.price)continue;const p=S.pos[a],ch=(value(a)/p.cost-1)*100;
     if(ch>=R.tp)botSell(a,'Take profit');else if(ch<=-R.sl)botSell(a,'Stop loss');
     else if(Date.now()-p.opened>R.maxHold*60000)botSell(a,'Max hold');else if(c.tag==='dnb')botSell(a,'Turned unsafe')}
@@ -284,6 +286,49 @@ function bot(){if(!S.bot)return;const R=S.rules;
     notify('Bot: '+buy(c.a,R.size,`Score ${c.score}, 5m ${(+c.ch.m5).toFixed(1)}%`))}
 }
 function botSell(a,why){notify('Bot ('+why+'): '+sell(a,why))}
+
+// ---------- learning ----------
+// Every REVIEW closed bot trades, test making each entry rule one step stricter on the bot's
+// last trades. If the trades that rule would have skipped lost money and the rest did better,
+// apply the single most helpful change. One small change at a time, always undoable.
+const REVIEW=20,MIN_SKIPPED=5;
+const TUNE=[['minScore','safety score',v=>Math.min(95,v+5),'score'],['minLiq','liquidity',v=>Math.round(v*1.5),'liq'],
+  ['minAge','pair age (min)',v=>v+30,'age'],['minM5','5m momentum (%)',v=>v+1,'m5']];
+const LBL=Object.fromEntries(RULES.map(r=>[r[0],r[1]]));
+function L(){if(!S.learn)S.learn={on:true,since:0,hist:[]};return S.learn}
+const botTrades=()=>S.log.filter(x=>x.side==='SELL'&&x.bot&&x.f&&x.cost);
+const ret=x=>x.pnl/x.cost*100;
+const avg=a=>a.length?a.reduce((s,x)=>s+ret(x),0)/a.length:0;
+function learn(){const l=L();if(!l.on)return;const all=botTrades();
+  if(all.length-l.since<REVIEW)return;l.since=all.length;
+  const recent=all.slice(0,40);let best=null;
+  for(const [k,name,step,fk] of TUNE){const cur=S.rules[k],nxt=step(cur);if(nxt===cur)continue;
+    const skip=recent.filter(x=>x.f[fk]!=null&&x.f[fk]<nxt),keep=recent.filter(x=>!(x.f[fk]!=null&&x.f[fk]<nxt));
+    if(skip.length<MIN_SKIPPED||keep.length<MIN_SKIPPED)continue;
+    const a=avg(skip),b=avg(keep);if(a>=0||b<=a)continue;
+    const gain=-a*skip.length;
+    if(!best||gain>best.gain)best={k,name,cur,nxt,gain,
+      why:`${skip.length} of the last ${recent.length} bot trades had ${name} under ${nxt} and averaged ${a.toFixed(1)}%; the other ${keep.length} averaged ${b.toFixed(1)}%.`}}
+  const msg=best?`Raised ${LBL[best.k]} from ${best.cur} to ${best.nxt}. ${best.why}`:`Reviewed ${recent.length} trades: no rule change clearly helps yet, so nothing changed.`;
+  if(best){S.rules[best.k]=best.nxt;syncRules()}
+  l.hist.unshift({t:Date.now(),k:best&&best.k,from:best&&best.cur,to:best&&best.nxt,msg,at:all.length});
+  S.log.unshift({t:Date.now(),side:'LEARN',sym:'–',usd:null,price:null,why:msg});save();notify('VOID learned: '+msg)}
+function syncRules(){$('rules').querySelectorAll('input').forEach(i=>i.value=S.rules[i.dataset.r])}
+function renderLearn(){const l=L(),n=botTrades().length,left=REVIEW-(n-l.since);
+  const changes=l.hist.filter(h=>h.k);
+  const after=h=>{const tr=botTrades().filter(x=>x.t>h.t);return tr.length?`${tr.length} trades since · avg ${avg(tr).toFixed(1)}% · ${Math.round(tr.filter(x=>x.pnl>0).length/tr.length*100)}% wins`:'no trades since yet'};
+  $('learnBox').innerHTML=`<h2>Learning</h2>
+   <div class="trade" style="margin-top:0"><button id="learnTog" class="${l.on?'btn-green':''}">${l.on?'Learning on':'Learning off'}</button>
+   <span class="muted" style="font-size:13px">${l.on?`Next review in ${left} closed bot trade${left===1?'':'s'}`:'Rules stay exactly as you set them'}</span></div>
+   ${l.hist.length?`<div style="margin-top:12px;font-size:13px">${l.hist.slice(0,6).map((h,i)=>`<div style="border-top:1px solid var(--line);padding:8px 0">
+     <span class="mono muted">${new Date(h.t).toLocaleDateString()} ${new Date(h.t).toLocaleTimeString()}</span><br>${esc(h.msg)}
+     ${h.k?`<br><span class="muted">${after(h)}</span>${i===l.hist.indexOf(changes[0])&&!h.undone?` <button data-undo="${i}" style="min-height:30px;padding:3px 10px;margin-left:6px">Undo</button>`:''}${h.undone?' <span class="muted">(undone)</span>':''}`:''}</div>`).join('')}</div>`:''}`;
+}
+document.addEventListener('click',e=>{
+  if(e.target.id==='learnTog'){L().on=!L().on;save();render()}
+  const u=e.target.dataset&&e.target.dataset.undo;
+  if(u!=null){const h=L().hist[+u];if(h&&h.k&&!h.undone){S.rules[h.k]=h.from;h.undone=true;syncRules();
+    S.log.unshift({t:Date.now(),side:'LEARN',sym:'–',usd:null,price:null,why:`Undid: ${LBL[h.k]} back to ${h.from}.`});save();render()}}});
 
 // ---------- render ----------
 function render(){
@@ -298,6 +343,7 @@ function render(){
   const closed=S.log.filter(x=>x.side==='SELL'),wins=closed.filter(x=>x.pnl>0).length;
   $('sCash').textContent=usd(S.cash);$('sEq').textContent=usd(eq);
   $('sPnl').innerHTML=`<span class="${pnl>=0?'up':'down'}">${pnl>=0?'+':''}${usd(pnl)}</span>`;
+  renderLearn();
   $('sWin').textContent=closed.length?Math.round(wins/closed.length*100)+'% ('+closed.length+')':'–';
   if(D&&D.tray&&trayOn){const t=(pnl>=0?'+':'')+usd(pnl);if(t!==lastTray){lastTray=t;
     D.tray.set({title:'VOID '+t,toolTip:'Paper equity '+usd(eq)+(S.bot?' · bot running':''),click:()=>D.window.show()}).catch(()=>{trayOn=false})}}
@@ -309,8 +355,8 @@ function render(){
     <td class="num">${mins(Date.now()-p.opened)}</td><td><button data-sell="${esc(a)}">Sell</button></td></tr>`}).join('')
     :'<tr><td colspan="7" class="muted">No open positions.</td></tr>';
   $('log').innerHTML=S.log.length?S.log.slice(0,200).map(x=>`<tr><td class="mono">${new Date(x.t).toLocaleTimeString()}</td>
-    <td class="${x.side==='BUY'?'up':'down'}">${x.side}</td><td>${esc(x.sym)}</td><td class="num">${usd(x.usd)}</td>
-    <td class="num">${price(x.price)}</td><td class="num">${x.pnl==null?'':`<span class="${x.pnl>=0?'up':'down'}">${x.pnl>=0?'+':''}${usd(x.pnl)}</span>`}</td>
+    <td class="${x.side==='BUY'?'up':x.side==='LEARN'?'':'down'}" style="${x.side==='LEARN'?'color:var(--amber)':''}">${x.side}</td><td>${esc(x.sym)}</td><td class="num">${x.usd==null?'':usd(x.usd)}</td>
+    <td class="num">${x.price==null?'':price(x.price)}</td><td class="num">${x.pnl==null?'':`<span class="${x.pnl>=0?'up':'down'}">${x.pnl>=0?'+':''}${usd(x.pnl)}</span>`}</td>
     <td class="muted">${esc(x.why)}</td></tr>`).join(''):'<tr><td colspan="7" class="muted">No trades yet.</td></tr>';
   renderDetail();
 }
@@ -362,7 +408,7 @@ $('botBtn').addEventListener('click',()=>{S.bot=!S.bot;save();bot();render()});
 let resetArmed=false;
 $('resetBtn').addEventListener('click',()=>{if(!resetArmed){resetArmed=true;$('resetMsg').textContent='Click again to wipe positions and the log.';
   setTimeout(()=>{resetArmed=false;$('resetMsg').textContent=''},4000);return}
-  const rules=S.rules;S={cash:START_CASH,pos:{},log:[],rules,extra:S.extra,last:{},bot:false};save();resetArmed=false;$('resetMsg').textContent='Reset to $1,000.';render()});
+  const rules=S.rules,L=S.learn;S={cash:START_CASH,pos:{},log:[],rules,extra:S.extra,last:{},bot:false,learn:{on:L?L.on:true,since:0,hist:L?L.hist:[]}};save();resetArmed=false;$('resetMsg').textContent='Reset to $1,000.';render()});
 function track(){const a=$('addIn').value.trim();if(!ADDR.test(a)){$('addIn').value='';$('addIn').placeholder='That does not look like a Solana address';return}
   if(!S.extra.includes(a))S.extra.push(a);save();$('addIn').value='';selected=a;refresh()}
 $('addBtn').addEventListener('click',track);$('addIn').addEventListener('keydown',e=>{if(e.key==='Enter')track()});
@@ -400,7 +446,7 @@ async function desktopMode(){
   else gate('Connect VOID Trader to live Solana prices. Your computer will ask you to allow access.','Connect',connect);
 }
 
-render();
+learn();render();
 (async()=>{
   let api=null;
   if(window.claude&&claude.use)api=await Promise.race([claude.use('desktop').catch(()=>null),new Promise(r=>setTimeout(()=>r(null),10000))]);
